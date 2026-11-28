@@ -1,0 +1,24 @@
+[package]
+name = "disk-sniffer"
+version = "0.1.0"
+description = "An open-source disk space analyzer built with Tauri 2 + Svelte"
+edition = "2021"
+
+[lib]
+name = "disk_sniffer_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jwalk = "0.8"
+sysinfo = "0.33"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

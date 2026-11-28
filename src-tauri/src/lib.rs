@@ -18,6 +18,7 @@ pub fn run() {
             commands::set_viewport,
             commands::toggle_pause,
             commands::set_show_flags,
+            commands::set_frame_interval,
             commands::layout_tree,
             commands::node_path,
             commands::reveal_node,

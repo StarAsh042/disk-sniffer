@@ -95,6 +95,16 @@ pub async fn set_show_flags(
     Ok(())
 }
 
+/// 设置实时预览帧间隔（毫秒）。
+#[tauri::command]
+pub async fn set_frame_interval(
+    state: State<'_, Arc<AppState>>,
+    interval_ms: u64,
+) -> Result<(), String> {
+    state.frame_interval_ms.store(interval_ms, Ordering::SeqCst);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn layout_tree(
     state: State<'_, Arc<AppState>>,

@@ -31,6 +31,38 @@ pub struct Tree {
     pub root_path: String,
 }
 
+/// 倒序累加子节点大小到父节点（依赖「子节点下标 > 父节点下标」的 arena
+/// 构建顺序不变量）。扫描走增量聚合（见 scan.rs），此函数保留为工具函数，
+/// 供测试与修复使用。
+#[allow(dead_code)]
+pub fn aggregate_sizes(arena: &mut [Node]) {
+    for i in (0..arena.len()).rev() {
+        let parent = arena[i].parent;
+        let size = arena[i].size;
+        if let Some(p) = parent {
+            arena[p as usize].size += size;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_sizes_sums_children_into_parents() {
+        let mut arena = vec![
+            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 0, children: vec![1, 2] },
+            Node { name: "dir".into(), parent: Some(0), kind: Kind::Dir, size: 0, children: vec![3] },
+            Node { name: "f1".into(), parent: Some(0), kind: Kind::File, size: 100, children: vec![] },
+            Node { name: "f2".into(), parent: Some(1), kind: Kind::File, size: 50, children: vec![] },
+        ];
+        aggregate_sizes(&mut arena);
+        assert_eq!(arena[1].size, 50);
+        assert_eq!(arena[0].size, 150);
+    }
+}
+
 pub struct AppState {
     pub tree: Mutex<Option<Tree>>,
     pub scanning: AtomicBool,

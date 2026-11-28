@@ -200,7 +200,7 @@ fn worst_ratio(row: &[(u32, f64)], new_a: f64, total: f64, span: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::aggregate_sizes;
+    use crate::state::aggregate_sizes;
 
     fn dir(name: &str, parent: Option<u32>, children: Vec<u32>) -> Node {
         Node { name: name.into(), parent, kind: Kind::Dir, size: 0, children }
@@ -243,6 +243,34 @@ mod tests {
             (top - inner_area).abs() / inner_area < 0.02,
             "top-level coverage {top} vs {inner_area}"
         );
+    }
+
+    #[test]
+    fn partial_scan_tree_layout_is_sound() {
+        // 模拟扫描进行中的树：部分子树已有文件（大小已增量聚合），部分仍为空
+        let mut arena = vec![
+            dir("root", None, vec![1, 2, 3]),
+            dir("done", Some(0), vec![4, 5]),
+            dir("empty", Some(0), vec![]),
+            dir("partial", Some(0), vec![6]),
+            file("a.bin", 1, 50_000_000),
+            file("b.bin", 1, 20_000_000),
+            file("c.bin", 3, 10_000_000),
+        ];
+        aggregate_sizes(&mut arena);
+        assert_eq!(arena[0].size, 80_000_000);
+        assert_eq!(arena[2].size, 0);
+
+        let rects = layout(&arena, 0, 1024.0, 768.0, 3, 2500);
+        // 顶层三个子块面积之和 ≈ 根的内面积（空目录也占位）
+        let inner_area = (1024.0 - PAD_SIDE * 2.0) * (768.0 - PAD_TOP - PAD_SIDE);
+        let top: f64 = rects.iter().filter(|r| r.depth == 1).map(|r| r.w * r.h).sum();
+        assert!((top - inner_area).abs() / inner_area < 0.02);
+        for r in &rects {
+            assert!(r.w.is_finite() && r.h.is_finite() && r.w > 0.0 && r.h > 0.0);
+            assert!(r.x >= -0.01 && r.y >= -0.01);
+            assert!(r.x + r.w <= 1024.01 && r.y + r.h <= 768.01);
+        }
     }
 
     #[test]

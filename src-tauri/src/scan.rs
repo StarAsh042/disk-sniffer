@@ -14,13 +14,15 @@ use tauri::Emitter;
 
 use crate::state::{AppState, Kind, Node, ScanProgress, ScanSummary, Tree};
 
-/// 倒序累加子节点大小到父节点（依赖 arena 构建顺序不变量）。
-pub fn aggregate_sizes(arena: &mut [Node]) {
-    for i in (0..arena.len()).rev() {
-        let parent = arena[i].parent;
-        let size = arena[i].size;
-        if let Some(p) = parent {
-            arena[p as usize].size += size;
+/// 文件入树时沿父链即时累加大小（增量聚合）：
+/// 实时预览帧与扫描完成后的最终大小由此保持一致。
+fn add_size_to_ancestors(arena: &mut [Node], start: u32, delta: u64) {
+    let mut cur = start as usize;
+    loop {
+        arena[cur].size += delta;
+        match arena[cur].parent {
+            Some(p) => cur = p as usize,
+            None => break,
         }
     }
 }
@@ -159,6 +161,7 @@ fn scan_inner(app: &tauri::AppHandle, state: &Arc<AppState>, root_path: &str) {
                 children: Vec::new(),
             });
             arena[parent as usize].children.push(id);
+            add_size_to_ancestors(&mut arena, id, size);
             files.fetch_add(1, Ordering::Relaxed);
             bytes.fetch_add(size, Ordering::Relaxed);
         }
@@ -179,8 +182,7 @@ fn scan_inner(app: &tauri::AppHandle, state: &Arc<AppState>, root_path: &str) {
         }
     }
 
-    // 子节点下标必然大于父节点下标，倒序一趟完成聚合
-    aggregate_sizes(&mut arena);
+    // 大小已随入树增量聚合到各层祖先，无需再整体聚合
 
     let summary = ScanSummary {
         root_id,

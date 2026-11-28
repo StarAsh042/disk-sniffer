@@ -209,6 +209,27 @@ fn current_tree(st: &Arc<WindowScanState>) -> Result<Tree, String> {
         .ok_or_else(|| "还没有扫描结果，请先扫描".into())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// create_window 使用的构建配置在 mock 运行时下可正常建窗。
+    #[test]
+    fn window_builder_works_on_mock_runtime() {
+        let app = tauri::test::mock_app();
+        let w = tauri::WebviewWindowBuilder::new(
+            &app,
+            "test-win",
+            tauri::WebviewUrl::App("index.html".into()),
+        )
+        .title("Disk Sniffer — 磁盘空间分析")
+        .inner_size(1280.0, 820.0)
+        .build()
+        .expect("mock 运行时应能创建窗口");
+        assert_eq!(w.label(), "test-win");
+    }
+}
+
 /// 沿 parent 链重建完整路径。
 fn path_of(tree: &Tree, id: u32) -> String {
     let mut parts: Vec<String> = Vec::new();

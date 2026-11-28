@@ -4,3 +4,9 @@ src-tauri/target
 src-tauri/gen
 *.local
 .DS_Store
+
+# 桌面端项目用不到商店/移动端图标（tauri icon 重新生成时也别提交）
+src-tauri/icons/android/
+src-tauri/icons/ios/
+src-tauri/icons/Square*.png
+src-tauri/icons/StoreLogo.png

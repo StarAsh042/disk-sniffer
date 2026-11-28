@@ -183,6 +183,7 @@ const listeners = new Set<(e: ScanEvent) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let viewport = { width: 1280, height: 720 };
 let paused = false;
+let frameIntervalMs = 200;
 
 function stopSim(): void {
   if (timer) {
@@ -209,8 +210,9 @@ function simulateScan(path: string): void {
         },
       });
     }
-    // 每两拍推送一帧实时预览：矩形按绘制顺序逐批出现，模拟块增长
-    if (tick % 2 === 0) {
+    // 按设置的帧间隔推送实时预览帧：矩形按绘制顺序逐批出现，模拟块增长
+    const framesEvery = Math.max(1, Math.round(frameIntervalMs / 110));
+    if (tick % framesEvery === 0) {
       const all = mockLayout(0, viewport.width, viewport.height, 3);
       const count = Math.min(all.length, Math.max(6, Math.floor((all.length * tick) / 14)));
       const rects = all.slice(0, count).map((r) => ({ ...r, provisional: true }));
@@ -270,6 +272,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     case "toggle_pause":
       paused = !paused;
       return paused;
+    case "set_frame_interval":
+      frameIntervalMs = (args.intervalMs as number) || 200;
+      return null;
     case "cancel_scan":
       stopSim();
       for (const l of listeners) {

@@ -312,7 +312,7 @@
   {/if}
 
   {#if scanning}
-    <div class="scan-badge">🔍 扫描中 · 实时预览</div>
+    <div class="scan-badge">{preview ? "🔍 扫描中 · 实时预览" : "🔍 扫描中 · 实时预览已关闭"}</div>
   {/if}
 
   {#if filterText.trim()}

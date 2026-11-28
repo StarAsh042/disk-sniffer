@@ -8,6 +8,7 @@
     nodePath,
     onScanEvent,
     revealNode,
+    setFrameInterval,
     setShowFlags,
     startScan,
     togglePause,
@@ -22,6 +23,10 @@
   let showFree = $state(false);
   let showUnacc = $state(false);
   let filterText = $state("");
+  let settingsOpen = $state(false);
+  let previewEnabled = $state(true);
+  let frameInterval = $state(200);
+  const APP_VERSION = "0.3.0";
   let progress = $state<ScanProgress | null>(null);
   let preview = $state<ScanFrame | null>(null);
   let summary = $state<ScanSummary | null>(null);
@@ -111,7 +116,7 @@
     onScanEvent((e) => {
       if (e.type === "frame") {
         scanning = true;
-        preview = e.data;
+        if (previewEnabled) preview = e.data;
       } else if (e.type === "progress") {
         scanning = true;
         progress = e.data;
@@ -145,6 +150,16 @@
         drives = d;
       })
       .catch(() => {});
+
+    // 恢复本地设置
+    try {
+      previewEnabled = localStorage.getItem("dsniffer.preview") !== "0";
+      const fi = Number(localStorage.getItem("dsniffer.frameInterval") ?? "200");
+      frameInterval = [100, 200, 500].includes(fi) ? fi : 200;
+      if (isTauri && frameInterval !== 200) void setFrameInterval(frameInterval);
+    } catch {
+      /* localStorage 不可用时使用默认值 */
+    }
 
     return () => {
       disposed = true;
@@ -198,6 +213,22 @@
     } catch (e) {
       console.error(e);
     }
+  }
+
+  async function saveSettings(): Promise<void> {
+    try {
+      localStorage.setItem("dsniffer.preview", previewEnabled ? "1" : "0");
+      localStorage.setItem("dsniffer.frameInterval", String(frameInterval));
+      if (isTauri) await setFrameInterval(frameInterval);
+    } catch (e) {
+      console.error(e);
+    }
+    settingsOpen = false;
+  }
+
+  function resetSettings(): void {
+    previewEnabled = true;
+    frameInterval = 200;
   }
 
   async function stop(): Promise<void> {
@@ -290,6 +321,7 @@
       <span class="depth-val">{depth}</span>
       <button onclick={depthUp} disabled={depth >= 8}>+</button>
     </span>
+    <button onclick={() => (settingsOpen = true)} title="设置">⚙ 设置</button>
   </div>
 
   <nav class="crumbs">
@@ -373,7 +405,48 @@
       {/if}
       <span class="muted">耗时 {(summary.durationMs / 1000).toFixed(1)}s</span>
     {:else}
-      <span class="muted">双击目录下钻 · Esc 返回上级 · 右键更多操作</span>
+      <span class="muted">左键单击进入下一级 · 右键单击返回上一级 · 过滤支持 *.jpg 与 >100MB</span>
     {/if}
   </footer>
+
+  {#if settingsOpen}
+    <div
+      class="modal-overlay"
+      role="button"
+      tabindex="-1"
+      onclick={() => (settingsOpen = false)}
+      onkeydown={(e) => e.key === "Enter" && (settingsOpen = false)}
+    >
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.stopPropagation()}
+      >
+        <h2>设置</h2>
+        <label class="set-row">
+          <input type="checkbox" bind:checked={previewEnabled} />
+          <span>实时预览（扫描进行时显示分块，关闭后等完成再显示）</span>
+        </label>
+        <div class="set-row">
+          <span>帧间隔</span>
+          <select bind:value={frameInterval}>
+            <option value={100}>100ms（更快）</option>
+            <option value={200}>200ms（默认）</option>
+            <option value={500}>500ms（更省）</option>
+          </select>
+        </div>
+        <div class="set-actions">
+          <button onclick={resetSettings}>恢复默认</button>
+          <span class="flex-spacer"></span>
+          <button class="primary" onclick={saveSettings}>保存</button>
+          <button onclick={() => (settingsOpen = false)}>关闭</button>
+        </div>
+        <p class="muted about">Disk Sniffer v{APP_VERSION} · 设置保存在浏览器本地存储</p>
+      </div>
+    </div>
+  {/if}
 </div>

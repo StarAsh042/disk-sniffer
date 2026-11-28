@@ -52,6 +52,11 @@ export function setShowFlags(free: boolean, unaccessible: boolean): Promise<void
   return invoke<void>("set_show_flags", { free, unaccessible });
 }
 
+/** 设置实时预览帧间隔（毫秒） */
+export function setFrameInterval(intervalMs: number): Promise<void> {
+  return invoke<void>("set_frame_interval", { intervalMs });
+}
+
 /** 同步前端内容区尺寸，实时预览帧按此尺寸布局 */
 export function setViewport(width: number, height: number): Promise<void> {
   return invoke<void>("set_viewport", { width, height });

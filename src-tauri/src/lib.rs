@@ -1,0 +1,24 @@
+mod commands;
+mod layout;
+mod scan;
+mod state;
+
+use std::sync::Arc;
+
+use state::AppState;
+
+pub fn run() {
+    let state = Arc::new(AppState::new());
+    tauri::Builder::default()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            commands::list_drives,
+            commands::start_scan,
+            commands::cancel_scan,
+            commands::layout_tree,
+            commands::node_path,
+            commands::reveal_node,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Disk Sniffer 启动失败");
+}

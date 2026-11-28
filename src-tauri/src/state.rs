@@ -13,10 +13,15 @@ pub const FRAME_INTERVAL_MS: u64 = 200;
 pub const FRAME_MAX_DEPTH: u32 = 3;
 pub const FRAME_MAX_RECTS: usize = 2000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Dir,
     File,
+    /// 磁盘可用空间（扫描启动时的快照，不计入目录大小聚合）
+    Free,
+    /// 权限不足无法读入的区域（大小未知）
+    Unaccessible,
 }
 
 #[derive(Debug)]
@@ -74,6 +79,9 @@ pub struct AppState {
     pub viewport: Mutex<(f64, f64)>,
     /// 实时预览帧间隔（毫秒），0 表示每处理一个条目就出一帧（测试用）
     pub frame_interval_ms: std::sync::atomic::AtomicU64,
+    /// 显示开关：可用空间 / 不可访问空间（layout 过滤用）
+    pub show_free: AtomicBool,
+    pub show_unaccessible: AtomicBool,
     /// 扫描暂停标志：暂停时扫描循环等待恢复，取消仍即时生效
     pub paused: AtomicBool,
     pub scanning: AtomicBool,
@@ -86,6 +94,8 @@ impl AppState {
             tree: Mutex::new(None),
             viewport: Mutex::new((1280.0, 720.0)),
             frame_interval_ms: std::sync::atomic::AtomicU64::new(FRAME_INTERVAL_MS),
+            show_free: AtomicBool::new(false),
+            show_unaccessible: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             scanning: AtomicBool::new(false),
             cancel: AtomicBool::new(false),

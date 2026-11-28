@@ -8,6 +8,7 @@
     nodePath,
     onScanEvent,
     revealNode,
+    setShowFlags,
     startScan,
     togglePause,
   } from "./lib/api";
@@ -18,6 +19,8 @@
   let path = $state("C:\\");
   let scanning = $state(false);
   let paused = $state(false);
+  let showFree = $state(false);
+  let showUnacc = $state(false);
   let progress = $state<ScanProgress | null>(null);
   let preview = $state<ScanFrame | null>(null);
   let summary = $state<ScanSummary | null>(null);
@@ -136,6 +139,24 @@
     }
   }
 
+  async function toggleFree(): Promise<void> {
+    showFree = !showFree;
+    await applyShowFlags();
+  }
+
+  async function toggleUnacc(): Promise<void> {
+    showUnacc = !showUnacc;
+    await applyShowFlags();
+  }
+
+  async function applyShowFlags(): Promise<void> {
+    try {
+      await setShowFlags(showFree, showUnacc);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   async function stop(): Promise<void> {
     try {
       await cancelScan();
@@ -183,6 +204,24 @@
     <button onclick={copyCurrent} disabled={!canAct} title="复制当前目录完整路径">📋 复制路径</button>
     <button onclick={onTogglePause} disabled={!scanning} title="暂停/继续扫描">
       {paused ? "▶ 继续" : "⏸ 暂停"}
+    </button>
+    <button
+      class="toggle"
+      class:on={showFree}
+      onclick={toggleFree}
+      disabled={!canAct}
+      title="显示磁盘可用空间（扫描时快照，不计入目录总量）"
+    >
+      可用空间
+    </button>
+    <button
+      class="toggle"
+      class:on={showUnacc}
+      onclick={toggleUnacc}
+      disabled={!canAct}
+      title="显示不可访问区域（大小未知）"
+    >
+      不可访问空间
     </button>
     <span class="depth-ctl" title="嵌套层级（1–8）">
       <button onclick={depthDown} disabled={depth <= 1}>−</button>
@@ -238,6 +277,8 @@
         scanGen={scanGen}
         scanning={scanning}
         preview={preview}
+        showFree={showFree}
+        showUnacc={showUnacc}
         onDrill={drill}
         onUp={goUp}
       />

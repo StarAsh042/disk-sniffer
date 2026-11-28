@@ -47,6 +47,11 @@ button.primary {
   background: #1c3a63;
   border-color: #2c5c9e;
 }
+button.toggle.on {
+  background: #1c3a63;
+  border-color: var(--accent);
+  color: #fff;
+}
 
 input,
 select {

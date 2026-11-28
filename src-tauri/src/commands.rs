@@ -83,6 +83,18 @@ pub async fn toggle_pause(state: State<'_, Arc<AppState>>) -> Result<bool, Strin
     Ok(next)
 }
 
+/// 设置可用空间 / 不可访问空间的显示开关（实时预览与布局共用）。
+#[tauri::command]
+pub async fn set_show_flags(
+    state: State<'_, Arc<AppState>>,
+    free: bool,
+    unaccessible: bool,
+) -> Result<(), String> {
+    state.show_free.store(free, Ordering::SeqCst);
+    state.show_unaccessible.store(unaccessible, Ordering::SeqCst);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn layout_tree(
     state: State<'_, Arc<AppState>>,
@@ -96,6 +108,8 @@ pub async fn layout_tree(
         return Err(format!("无效的节点 id：{root_id}"));
     }
     let depth = depth.clamp(1, 8);
+    let show_free = state.show_free.load(Ordering::Relaxed);
+    let show_unaccessible = state.show_unaccessible.load(Ordering::Relaxed);
     Ok(layout::layout(
         &tree.arena,
         root_id,
@@ -103,6 +117,8 @@ pub async fn layout_tree(
         height,
         depth,
         MAX_RECTS,
+        show_free,
+        show_unaccessible,
     ))
 }
 

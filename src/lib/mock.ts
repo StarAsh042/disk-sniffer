@@ -4,10 +4,12 @@
  */
 import type { DriveInfo, RectNode, ScanEvent } from "./types";
 
+type MockKind = "dir" | "file" | "free" | "unaccessible";
+
 interface MockNode {
   name: string;
   parent: number;
-  isDir: boolean;
+  kind: MockKind;
   size: number;
   children: number[];
 }
@@ -31,7 +33,7 @@ function genChildren(parent: number, depth: number, budget: number): number {
     const id = nodes.length;
     nodes.push({
       name: SUB_NAMES[(id * 7 + depth * 3) % SUB_NAMES.length],
-      parent, isDir: true, size: 0, children: [],
+      parent, kind: "dir", size: 0, children: [],
     });
     nodes[parent].children.push(id);
     sum += genChildren(id, depth + 1, budget * (0.25 + Math.random() * 0.5));
@@ -41,7 +43,7 @@ function genChildren(parent: number, depth: number, budget: number): number {
     const id = nodes.length;
     nodes.push({
       name: FILE_NAMES[(id * 5 + depth) % FILE_NAMES.length],
-      parent, isDir: false, size, children: [],
+      parent, kind: "file", size, children: [],
     });
     nodes[parent].children.push(id);
     sum += size;
@@ -51,8 +53,15 @@ function genChildren(parent: number, depth: number, budget: number): number {
 }
 
 // 根节点 id = 0
-nodes.push({ name: "C:", parent: -1, isDir: true, size: 0, children: [] });
+nodes.push({ name: "C:", parent: -1, kind: "dir", size: 0, children: [] });
 genChildren(0, 1, 4.2e11);
+// 可用空间伪节点（快照值，不计入目录聚合）+ 一个不可访问示例
+const freeId = nodes.length;
+nodes.push({ name: "可用空间", parent: 0, kind: "free", size: 4.3e11, children: [] });
+nodes[0].children.push(freeId);
+const unaccId = nodes.length;
+nodes.push({ name: "不可访问区域", parent: 0, kind: "unaccessible", size: 3e9, children: [] });
+nodes[0].children.push(unaccId);
 
 function totalOf(): number {
   return nodes[0].size;
@@ -142,7 +151,7 @@ function mockLayout(rootId: number, width: number, height: number, maxDepth: num
   const PAD_SIDE = 2;
   const recurse = (id: number, x: number, y: number, w: number, h: number, depth: number, parentSize: number) => {
     const n = nodes[id];
-    out.push({ id, name: n.name, size: n.size, parentSize, isDir: n.isDir, depth, x, y, w, h, provisional: false });
+    out.push({ id, name: n.name, size: n.size, parentSize, isDir: n.kind === "dir", kind: n.kind, depth, x, y, w, h, provisional: false });
     if (out.length >= 10000 || depth >= maxDepth || !n.children.length) return;
     const ix = x + PAD_SIDE, iy = y + PAD_TOP;
     const iw = w - PAD_SIDE * 2, ih = h - PAD_TOP - PAD_SIDE;
@@ -216,7 +225,7 @@ function simulateScan(path: string): void {
       stopSim();
       let files = 0;
       let dirs = 0;
-      for (const n of nodes) n.isDir ? dirs++ : files++;
+      for (const n of nodes) n.kind === "dir" ? dirs++ : files++;
       for (const l of listeners) {
         l({
           type: "complete",

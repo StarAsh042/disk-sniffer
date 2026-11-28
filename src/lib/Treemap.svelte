@@ -13,10 +13,14 @@
     scanning: boolean;
     /** 扫描线程推送的实时预览帧 */
     preview: ScanFrame | null;
+    /** 可用空间 / 不可访问空间显示开关（后端布局已过滤，变化触发重布局） */
+    showFree: boolean;
+    showUnacc: boolean;
     onDrill: (r: RectNode) => void;
     onUp: () => void;
   };
-  let { rootId, depth, scanGen, scanning, preview, onDrill, onUp }: Props = $props();
+  let { rootId, depth, scanGen, scanning, preview, showFree, showUnacc, onDrill, onUp }: Props =
+    $props();
 
   let wrap = $state<HTMLDivElement>();
   let canvas = $state<HTMLCanvasElement>();
@@ -95,6 +99,12 @@
       tip = null;
     }
   });
+  // 显示开关变化 → 重新布局（后端 layout_tree/预览帧按开关过滤）
+  $effect(() => {
+    void showFree;
+    void showUnacc;
+    if (!scanning) scheduleLayout();
+  });
   // 数据或悬停变化 → 重绘
   $effect(() => {
     void rects;
@@ -107,6 +117,8 @@
   const HUES = [210, 186, 262, 152, 28, 328];
 
   function fillColor(r: RectNode, hot: boolean): string {
+    if (r.kind === "free") return hot ? "#414d63" : "#2c3542";
+    if (r.kind === "unaccessible") return hot ? "#5c3540" : "#43272e";
     const share = r.parentSize > 0 ? r.size / r.parentSize : 0;
     const hue = HUES[r.depth % HUES.length];
     const light = Math.round(16 + 24 * Math.sqrt(Math.min(1, share))) + (hot ? 9 : 0);
@@ -159,7 +171,9 @@
     }
     if (r.h >= 28) {
       ctx.fillStyle = "rgba(215,224,238,0.6)";
-      ctx.fillText(`${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`, r.x + 4, r.y + 15);
+      const sizeText =
+        r.kind === "unaccessible" ? "大小未知" : `${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`;
+      ctx.fillText(sizeText, r.x + 4, r.y + 15);
     }
     ctx.restore();
   }
@@ -237,13 +251,21 @@
   {#if tip}
     <div class="tip" style="left:{tip.x}px;top:{tip.y}px">
       <div class="tip-name">{tip.rect.name}</div>
-      <div class="tip-row">
-        {tip.rect.provisional ? "≥ " : ""}{fmtBytes(tip.rect.size)}{tip.rect.parentSize > 0 ? ` · 占父目录 ${fmtPct(tip.rect.size, tip.rect.parentSize)}` : ""}
-      </div>
-      {#if tip.rect.provisional}
-        <div class="tip-row muted">扫描中 · 完整路径完成后可用</div>
+      {#if tip.rect.kind === "free"}
+        <div class="tip-row">磁盘可用空间 {fmtBytes(tip.rect.size)}</div>
+        <div class="tip-row muted">扫描启动时的快照值，不计入目录总量</div>
+      {:else if tip.rect.kind === "unaccessible"}
+        <div class="tip-row">不可访问区域</div>
+        <div class="tip-row muted">权限不足，大小未知</div>
       {:else}
-        <div class="tip-row muted">{tip.path}</div>
+        <div class="tip-row">
+          {tip.rect.provisional ? "≥ " : ""}{fmtBytes(tip.rect.size)}{tip.rect.parentSize > 0 ? ` · 占父目录 ${fmtPct(tip.rect.size, tip.rect.parentSize)}` : ""}
+        </div>
+        {#if tip.rect.provisional}
+          <div class="tip-row muted">扫描中 · 完整路径完成后可用</div>
+        {:else}
+          <div class="tip-row muted">{tip.path}</div>
+        {/if}
       {/if}
     </div>
   {/if}

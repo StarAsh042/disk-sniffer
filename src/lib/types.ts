@@ -6,6 +6,8 @@ export interface DriveInfo {
   free: number;
 }
 
+export type NodeKind = "dir" | "file" | "free" | "unaccessible";
+
 /** 后端布局命令返回的矩形（绘制顺序 = 数组顺序，先父后子） */
 export interface RectNode {
   id: number;
@@ -13,6 +15,7 @@ export interface RectNode {
   size: number;
   parentSize: number;
   isDir: boolean;
+  kind: NodeKind;
   depth: number;
   x: number;
   y: number;

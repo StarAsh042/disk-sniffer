@@ -4,10 +4,10 @@
 //! 每个条目通过 fs::symlink_metadata 分类，文件再取一次 metadata 拿大小——
 //! 这是 MVP 的保守实现，极限速度可参考 WizTree 换成 NTFS MFT 解析。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,16 @@ use crate::layout::{self, RectNode};
 use crate::state::{
     AppState, Kind, Node, ScanProgress, ScanSummary, Tree, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
 };
+
+/// 按路径前缀匹配所在卷（取最长匹配），返回可用空间快照。
+fn disk_free_for(path: &Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| path.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space())
+}
 
 /// 实时预览帧事件（scan-frame）：扫描进行中的顶层浅布局。
 #[derive(Clone, Serialize, Deserialize)]
@@ -159,9 +169,14 @@ mod tests {
         assert_eq!(last.rects[0].id, s[0].root_id);
         assert!(f.iter().all(|fr| fr.rects[0].size <= s[0].total_size));
 
-        // 树已发布，且与汇总一致
+        // 树已发布，且与汇总一致；可用空间伪节点存在且不计入根大小
         let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
         assert_eq!(tree.arena[tree.root as usize].size, s[0].total_size);
+        assert_eq!(
+            tree.arena.iter().filter(|n| n.kind == Kind::Free).count(),
+            1,
+            "应有恰好一个可用空间伪节点"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -241,13 +256,38 @@ fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState
     });
     dir_index.insert(root.clone(), root_id);
 
+    // 可用空间伪节点：扫描启动时的磁盘快照，不参与大小聚合
+    if let Some(free) = disk_free_for(&root) {
+        let id = arena.len() as u32;
+        arena.push(Node {
+            name: "可用空间".into(),
+            parent: Some(root_id),
+            kind: Kind::Free,
+            size: free,
+            children: Vec::new(),
+        });
+        arena[root_id as usize].children.push(id);
+    }
+
     let mut last_emit = Instant::now();
     let mut last_dir = root_path.to_string();
     let mut frame_index: u32 = 0;
 
-    let walk = jwalk::WalkDir::new(&root).process_read_dir(|_depth, _path, _state, children| {
-        // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环
-        children.retain(|e| e.as_ref().map(|de| !de.file_type().is_symlink()).unwrap_or(true));
+    // 读目录失败（权限等）的父目录集合，扫描结束后补「不可访问」伪叶节点
+    let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
+    let fd = failed_dirs.clone();
+    let walk = jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
+        // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
+        // 读失败的条目丢弃并登记其父目录
+        children.retain(|e| match e {
+            Ok(de) => !de.file_type().is_symlink(),
+            Err(_) => {
+                if let Ok(mut set) = fd.lock() {
+                    set.insert(path.to_path_buf());
+                }
+                false
+            }
+        });
     });
 
     for entry in walk {
@@ -318,8 +358,18 @@ fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState
             last_emit = now;
             frame_index += 1;
             let (vw, vh) = *state.viewport.lock().unwrap_or_else(|e| e.into_inner());
-            let mut rects =
-                layout::layout(&arena, root_id, vw, vh, FRAME_MAX_DEPTH, FRAME_MAX_RECTS);
+            let show_free = state.show_free.load(Ordering::Relaxed);
+            let show_unacc = state.show_unaccessible.load(Ordering::Relaxed);
+            let mut rects = layout::layout(
+                &arena,
+                root_id,
+                vw,
+                vh,
+                FRAME_MAX_DEPTH,
+                FRAME_MAX_RECTS,
+                show_free,
+                show_unacc,
+            );
             for r in &mut rects {
                 r.provisional = true;
             }
@@ -340,6 +390,28 @@ fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState
     }
 
     // 大小已随入树增量聚合到各层祖先，无需再整体聚合
+
+    // 不可访问空间：为读目录失败的父目录补伪叶节点（大小未知，不计入聚合）
+    {
+        let dirs: Vec<PathBuf> = failed_dirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        for p in dirs {
+            let (parent, _) = ensure_dir(&p, &mut arena, &mut dir_index);
+            let id = arena.len() as u32;
+            arena.push(Node {
+                name: "不可访问".into(),
+                parent: Some(parent),
+                kind: Kind::Unaccessible,
+                size: 0,
+                children: Vec::new(),
+            });
+            arena[parent as usize].children.push(id);
+        }
+    }
 
     let summary = ScanSummary {
         root_id,

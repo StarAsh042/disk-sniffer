@@ -47,6 +47,11 @@ export function togglePause(): Promise<boolean> {
   return invoke<boolean>("toggle_pause");
 }
 
+/** 设置可用空间 / 不可访问空间的显示开关 */
+export function setShowFlags(free: boolean, unaccessible: boolean): Promise<void> {
+  return invoke<void>("set_show_flags", { free, unaccessible });
+}
+
 /** 同步前端内容区尺寸，实时预览帧按此尺寸布局 */
 export function setViewport(width: number, height: number): Promise<void> {
   return invoke<void>("set_viewport", { width, height });

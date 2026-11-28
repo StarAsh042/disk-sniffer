@@ -21,6 +21,7 @@ pub struct RectNode {
     pub size: u64,
     pub parent_size: u64,
     pub is_dir: bool,
+    pub kind: Kind,
     pub depth: u32,
     pub x: f64,
     pub y: f64,
@@ -44,11 +45,14 @@ pub fn layout(
     height: f64,
     max_depth: u32,
     max_rects: usize,
+    show_free: bool,
+    show_unaccessible: bool,
 ) -> Vec<RectNode> {
     let mut out = Vec::new();
     let parent_size = arena[root as usize].size;
     recurse(
-        arena, root, 0.0, 0.0, width, height, 0, parent_size, max_depth, max_rects, &mut out,
+        arena, root, 0.0, 0.0, width, height, 0, parent_size, max_depth, max_rects, show_free,
+        show_unaccessible, &mut out,
     );
     out
 }
@@ -65,6 +69,8 @@ fn recurse(
     parent_size: u64,
     max_depth: u32,
     max_rects: usize,
+    show_free: bool,
+    show_unaccessible: bool,
     out: &mut Vec<RectNode>,
 ) {
     let node = &arena[id as usize];
@@ -74,6 +80,7 @@ fn recurse(
         size: node.size,
         parent_size,
         is_dir: node.kind == Kind::Dir,
+        kind: node.kind,
         depth,
         x,
         y,
@@ -91,10 +98,31 @@ fn recurse(
     if iw < MIN_INNER_W || ih < MIN_INNER_H || iw * ih < MIN_INNER_AREA {
         return;
     }
-    let mut kids: Vec<(u32, u64)> = node.children.iter().map(|&c| (c, arena[c as usize].size)).collect();
+    let mut kids: Vec<(u32, u64)> = node
+        .children
+        .iter()
+        .filter(|&&c| match arena[c as usize].kind {
+            Kind::Free => show_free,
+            Kind::Unaccessible => show_unaccessible,
+            _ => true,
+        })
+        .map(|&c| {
+            let n = &arena[c as usize];
+            // 不可访问区域大小未知：给父目录总量的 0.5% 作为最小可见面积
+            let size = if n.kind == Kind::Unaccessible && n.size == 0 {
+                (node.size / 200).max(1)
+            } else {
+                n.size
+            };
+            (c, size)
+        })
+        .collect();
     kids.sort_by(|a, b| b.1.cmp(&a.1));
     for (cid, r) in squarify(&kids, ix, iy, iw, ih) {
-        recurse(arena, cid, r.x, r.y, r.w, r.h, depth + 1, node.size, max_depth, max_rects, out);
+        recurse(
+            arena, cid, r.x, r.y, r.w, r.h, depth + 1, node.size, max_depth, max_rects, show_free,
+            show_unaccessible, out,
+        );
     }
 }
 
@@ -228,7 +256,7 @@ mod tests {
         assert_eq!(arena[0].size, 93_000_000);
         assert_eq!(arena[1].size, 62_000_000);
 
-        let rects = layout(&arena, 0, 1000.0, 800.0, 4, 10000);
+        let rects = layout(&arena, 0, 1000.0, 800.0, 4, 10000, false, false);
         assert!(!rects.is_empty());
         for r in &rects {
             assert!(r.x >= -0.01 && r.y >= -0.01, "rect out of bounds: {r:?}");
@@ -249,6 +277,30 @@ mod tests {
     }
 
     #[test]
+    fn free_and_unaccessible_kinds_filter() {
+        let mut arena = vec![
+            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 30_000_000, children: vec![1, 2, 3] },
+            Node { name: "files".into(), parent: Some(0), kind: Kind::Dir, size: 30_000_000, children: vec![4] },
+            Node { name: "可用空间".into(), parent: Some(0), kind: Kind::Free, size: 50_000_000, children: vec![] },
+            Node { name: "不可访问".into(), parent: Some(0), kind: Kind::Unaccessible, size: 0, children: vec![] },
+            Node { name: "f".into(), parent: Some(1), kind: Kind::File, size: 30_000_000, children: vec![] },
+        ];
+        // 可用空间不参与聚合：根大小保持 30M（scan.rs 增量聚合语义）
+
+        // 关闭两个开关：伪节点完全不出现
+        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10000, false, false);
+        assert!(rects.iter().all(|r| r.kind != Kind::Free && r.kind != Kind::Unaccessible));
+
+        // 打开开关：两者出现；不可访问获得最小可见面积
+        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10000, true, true);
+        let free = rects.iter().find(|r| r.kind == Kind::Free).expect("free 应显示");
+        let unacc = rects.iter().find(|r| r.kind == Kind::Unaccessible).expect("unaccessible 应显示");
+        assert!(free.w * free.h > 100.0);
+        assert!(unacc.w * unacc.h > 100.0, "不可访问应获得最小可见面积");
+        let _ = &mut arena;
+    }
+
+    #[test]
     fn partial_scan_tree_layout_is_sound() {
         // 模拟扫描进行中的树：部分子树已有文件（大小已增量聚合），部分仍为空
         let mut arena = vec![
@@ -264,7 +316,7 @@ mod tests {
         assert_eq!(arena[0].size, 80_000_000);
         assert_eq!(arena[2].size, 0);
 
-        let rects = layout(&arena, 0, 1024.0, 768.0, 3, 2500);
+        let rects = layout(&arena, 0, 1024.0, 768.0, 3, 2500, true, true);
         // 顶层三个子块面积之和 ≈ 根的内面积（空目录也占位）
         let inner_area = (1024.0 - PAD_SIDE * 2.0) * (768.0 - PAD_TOP - PAD_SIDE);
         let top: f64 = rects.iter().filter(|r| r.depth == 1).map(|r| r.w * r.h).sum();
@@ -284,7 +336,7 @@ mod tests {
             file("empty2", 0, 0),
             file("real", 0, 100_000_000),
         ];
-        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10000);
+        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10000, false, false);
         // 零大小文件面积归一化后是亚像素，会被丢弃（下钻进目录时
         // total=0 走均分逻辑仍可见）；这里只要求不 panic、无 NaN、不越界
         assert!(rects.len() >= 2);
@@ -350,7 +402,7 @@ mod tests {
         assert_eq!(arena.len(), 1_001_041);
 
         let t0 = Instant::now();
-        let rects = layout(&arena, 0, 1280.0, 720.0, 3, 2000);
+        let rects = layout(&arena, 0, 1280.0, 720.0, 3, 2000, false, false);
         let layout_ms = t0.elapsed().as_secs_f64() * 1e3;
         let t1 = Instant::now();
         let json = serde_json::to_string(&rects).unwrap();

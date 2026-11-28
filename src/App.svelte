@@ -3,6 +3,7 @@
   import Treemap from "./lib/Treemap.svelte";
   import {
     cancelScan,
+    createWindow,
     isTauri,
     listDrives,
     nodePath,
@@ -215,6 +216,14 @@
     }
   }
 
+  async function openNewWindow(): Promise<void> {
+    try {
+      await createWindow();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   async function saveSettings(): Promise<void> {
     try {
       localStorage.setItem("dsniffer.preview", previewEnabled ? "1" : "0");
@@ -298,6 +307,7 @@
     <button onclick={onTogglePause} disabled={!scanning} title="暂停/继续扫描">
       {paused ? "▶ 继续" : "⏸ 暂停"}
     </button>
+    <button onclick={openNewWindow} title="打开新窗口（独立扫描）">🪟 新建窗口</button>
     <button
       class="toggle"
       class:on={showFree}

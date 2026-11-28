@@ -275,6 +275,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     case "set_frame_interval":
       frameIntervalMs = (args.intervalMs as number) || 200;
       return null;
+    case "create_window":
+      console.warn("[mock] create_window（浏览器模式不支持多窗口）");
+      return "mock-window";
     case "cancel_scan":
       stopSim();
       for (const l of listeners) {

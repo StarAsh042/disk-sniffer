@@ -15,7 +15,7 @@ use tauri::Emitter;
 
 use crate::layout::{self, RectNode};
 use crate::state::{
-    AppState, Kind, Node, ScanProgress, ScanSummary, Tree, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
+    Kind, Node, ScanProgress, ScanSummary, Tree, WindowScanState, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
 };
 
 /// 按路径前缀匹配所在卷（取最长匹配），返回可用空间快照。
@@ -32,6 +32,7 @@ fn disk_free_for(path: &Path) -> Option<u64> {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanFramePayload {
+    pub label: String,
     pub frame_index: u32,
     pub rects: Vec<RectNode>,
     pub width: f64,
@@ -86,14 +87,16 @@ fn display_name(p: &Path) -> String {
         .unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
-/// 扫描入口（运行在独立线程）。泛型化运行时以便集成测试使用 mock 运行时。
+/// 扫描入口（运行在独立线程）。泛型化运行时以便集成测试使用 mock 运行时；
+/// 事件按窗口 label 定向推送，支持多窗口并行扫描。
 pub fn run_scan<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-    state: Arc<AppState>,
+    label: String,
+    state: Arc<WindowScanState>,
     root_path: String,
 ) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scan_inner(&app, &state, &root_path)
+        scan_inner(&app, &label, &state, &root_path)
     }));
     state.scanning.store(false, Ordering::SeqCst);
     if let Err(p) = result {
@@ -104,7 +107,7 @@ pub fn run_scan<R: tauri::Runtime>(
         } else {
             "unknown panic".to_string()
         };
-        let _ = app.emit("scan-error", format!("扫描线程异常退出：{msg}"));
+        let _ = app.emit_to(&label, "scan-error", format!("扫描线程异常退出：{msg}"));
     }
 }
 
@@ -137,20 +140,20 @@ mod tests {
         let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
         let fr = frames.clone();
         let sm = summaries.clone();
-        handle.listen("scan-frame", move |ev| {
+        handle.listen_any("scan-frame", move |ev| {
             if let Ok(p) = serde_json::from_str::<ScanFramePayload>(ev.payload()) {
                 fr.lock().unwrap().push(p);
             }
         });
-        handle.listen("scan-complete", move |ev| {
+        handle.listen_any("scan-complete", move |ev| {
             if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
                 sm.lock().unwrap().push(s);
             }
         });
 
-        let st = Arc::new(AppState::new());
+        let st = Arc::new(WindowScanState::new());
         st.frame_interval_ms.store(0, Ordering::SeqCst);
-        run_scan(handle.clone(), st.clone(), root.to_string_lossy().into_owned());
+        run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
 
         // 完成事件：目录 4（根 + 3 子目录）、文件 120、总大小 246,000 字节
         let s = summaries.lock().unwrap();
@@ -200,20 +203,20 @@ mod tests {
 
         let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
         let sm = summaries.clone();
-        handle.listen("scan-complete", move |ev| {
+        handle.listen_any("scan-complete", move |ev| {
             if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
                 sm.lock().unwrap().push(s);
             }
         });
 
-        let st = Arc::new(AppState::new());
+        let st = Arc::new(WindowScanState::new());
         st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
         st.paused.store(true, Ordering::SeqCst); // 直接以暂停态启动
 
         let h = handle.clone();
         let st2 = st.clone();
         let path = root.to_string_lossy().into_owned();
-        let t = std::thread::spawn(move || run_scan(h, st2, path));
+        let t = std::thread::spawn(move || run_scan(h, "test".into(), st2, path));
 
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(
@@ -230,9 +233,70 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// 多窗口隔离：两个窗口并行扫描互不串扰（事件按 label 定向）。
+    #[test]
+    fn two_windows_scan_independently() {
+        use crate::state::WindowScanState;
+
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        let mk = |name: &str, dirs: u32, files_per: u32| {
+            let root = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            for d in 0..dirs {
+                let dir = root.join(format!("dir_{d}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                for f in 0..files_per {
+                    std::fs::write(dir.join(format!("f_{f}.txt")), vec![0u8; 4]).unwrap();
+                }
+            }
+            root
+        };
+        let root_a = mk("disk-sniffer-win-a", 1, 40);
+        let root_b = mk("disk-sniffer-win-b", 1, 80);
+
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let sm = summaries.clone();
+        handle.listen_any("scan-complete", move |ev| {
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
+
+        let sa = Arc::new(WindowScanState::new());
+        let sb = Arc::new(WindowScanState::new());
+        let h1 = handle.clone();
+        let h2 = handle.clone();
+        let pa = root_a.to_string_lossy().into_owned();
+        let pb = root_b.to_string_lossy().into_owned();
+        let t1 = std::thread::spawn(move || run_scan(h1, "win-a".into(), sa, pa));
+        let t2 = std::thread::spawn(move || run_scan(h2, "win-b".into(), sb, pb));
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let evs = summaries.lock().unwrap();
+        assert_eq!(evs.len(), 2, "两次扫描各发出一次完成事件");
+        let a: Vec<_> = evs.iter().filter(|s| s.label == "win-a").collect();
+        let b: Vec<_> = evs.iter().filter(|s| s.label == "win-b").collect();
+        assert_eq!(a.len(), 1, "win-a 应恰好收到一次完成事件");
+        assert_eq!(b.len(), 1, "win-b 应恰好收到一次完成事件");
+        assert_eq!(a[0].files, 40);
+        assert_eq!(b[0].files, 80);
+
+        let _ = std::fs::remove_dir_all(&root_a);
+        let _ = std::fs::remove_dir_all(&root_b);
+    }
 }
 
-fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState>, root_path: &str) {
+fn scan_inner<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    state: &Arc<WindowScanState>,
+    root_path: &str,
+) {
     let started = Instant::now();
     let files = AtomicU64::new(0);
     let dirs = AtomicU64::new(0);
@@ -373,13 +437,22 @@ fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState
             for r in &mut rects {
                 r.provisional = true;
             }
-            let _ = app.emit(
+            let _ = app.emit_to(
+                label,
                 "scan-frame",
-                ScanFramePayload { frame_index, rects, width: vw, height: vh },
+                ScanFramePayload {
+                    label: label.to_string(),
+                    frame_index,
+                    rects,
+                    width: vw,
+                    height: vh,
+                },
             );
-            let _ = app.emit(
+            let _ = app.emit_to(
+                label,
                 "scan-progress",
                 ScanProgress {
+                    label: label.to_string(),
                     files: files.load(Ordering::Relaxed),
                     dirs: dirs.load(Ordering::Relaxed),
                     bytes: bytes.load(Ordering::Relaxed),
@@ -414,6 +487,7 @@ fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState
     }
 
     let summary = ScanSummary {
+        label: label.to_string(),
         root_id,
         root_path: root_path.to_string(),
         total_size: arena[root_id as usize].size,
@@ -433,5 +507,5 @@ fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState
         };
         *state.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
     }
-    let _ = app.emit("scan-complete", summary);
+    let _ = app.emit_to(label, "scan-complete", summary);
 }

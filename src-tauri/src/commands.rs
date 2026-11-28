@@ -1,18 +1,28 @@
 //! Tauri 命令层：前端 invoke 的入口。
+//!
+//! 所有与扫描状态相关的命令都按调用方窗口的 label 路由，
+//! 支持多窗口并行扫描、互不干扰。
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, Window};
 
 use crate::layout;
 use crate::scan;
-use crate::state::{AppState, Kind, Tree};
+use crate::state::{AppState, Kind, Tree, WindowScanState};
 
 /// 单次布局最多返回的矩形数量，保护前端渲染。
 const MAX_RECTS: usize = 10000;
+
+static WINDOW_SEQ: AtomicU32 = AtomicU32::new(1);
+
+/// 取调用方窗口的扫描状态。
+fn st_of(state: &State<'_, Arc<AppState>>, window: &Window) -> Arc<WindowScanState> {
+    state.inner().window(window.label())
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,88 +48,124 @@ pub async fn list_drives() -> Vec<DriveInfo> {
 #[tauri::command]
 pub async fn start_scan(
     app: AppHandle,
+    window: Window,
     state: State<'_, Arc<AppState>>,
     path: String,
 ) -> Result<(), String> {
-    if state.scanning.load(Ordering::SeqCst) {
+    let st = st_of(&state, &window);
+    if st.scanning.load(Ordering::SeqCst) {
         return Err("已有扫描正在进行，请先取消".into());
     }
     let p = PathBuf::from(&path);
     if !p.is_dir() {
         return Err(format!("路径不存在或不是目录：{path}"));
     }
-    state.cancel.store(false, Ordering::SeqCst);
-    state.scanning.store(true, Ordering::SeqCst);
-    let st = state.inner().clone();
-    std::thread::spawn(move || scan::run_scan(app, st, path));
+    st.cancel.store(false, Ordering::SeqCst);
+    st.scanning.store(true, Ordering::SeqCst);
+    let label = window.label().to_string();
+    std::thread::spawn(move || scan::run_scan(app, label, st, path));
     Ok(())
 }
 
 #[tauri::command]
-pub async fn cancel_scan(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    state.cancel.store(true, Ordering::SeqCst);
+pub async fn cancel_scan(
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    st_of(&state, &window)
+        .cancel
+        .store(true, Ordering::SeqCst);
     Ok(())
 }
 
 /// 前端在挂载与窗口缩放时同步内容区尺寸，实时预览帧按此尺寸布局。
 #[tauri::command]
 pub async fn set_viewport(
+    window: Window,
     state: State<'_, Arc<AppState>>,
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    *state.viewport.lock().unwrap_or_else(|e| e.into_inner()) = (width, height);
+    let st = st_of(&state, &window);
+    *st.viewport.lock().unwrap_or_else(|e| e.into_inner()) = (width, height);
     Ok(())
 }
 
 /// 暂停/继续当前扫描，返回切换后的暂停状态。
 #[tauri::command]
-pub async fn toggle_pause(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
-    if !state.scanning.load(Ordering::SeqCst) {
+pub async fn toggle_pause(
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let st = st_of(&state, &window);
+    if !st.scanning.load(Ordering::SeqCst) {
         return Err("没有进行中的扫描".into());
     }
-    let next = !state.paused.load(Ordering::SeqCst);
-    state.paused.store(next, Ordering::SeqCst);
+    let next = !st.paused.load(Ordering::SeqCst);
+    st.paused.store(next, Ordering::SeqCst);
     Ok(next)
 }
 
 /// 设置可用空间 / 不可访问空间的显示开关（实时预览与布局共用）。
 #[tauri::command]
 pub async fn set_show_flags(
+    window: Window,
     state: State<'_, Arc<AppState>>,
     free: bool,
     unaccessible: bool,
 ) -> Result<(), String> {
-    state.show_free.store(free, Ordering::SeqCst);
-    state.show_unaccessible.store(unaccessible, Ordering::SeqCst);
+    let st = st_of(&state, &window);
+    st.show_free.store(free, Ordering::SeqCst);
+    st.show_unaccessible.store(unaccessible, Ordering::SeqCst);
     Ok(())
 }
 
 /// 设置实时预览帧间隔（毫秒）。
 #[tauri::command]
 pub async fn set_frame_interval(
+    window: Window,
     state: State<'_, Arc<AppState>>,
     interval_ms: u64,
 ) -> Result<(), String> {
-    state.frame_interval_ms.store(interval_ms, Ordering::SeqCst);
+    st_of(&state, &window)
+        .frame_interval_ms
+        .store(interval_ms, Ordering::SeqCst);
     Ok(())
+}
+
+/// 新建一个窗口（独立扫描状态，空白欢迎页）。
+#[tauri::command]
+pub async fn create_window(app: AppHandle) -> Result<String, String> {
+    let label = format!("win-{}", WINDOW_SEQ.fetch_add(1, Ordering::SeqCst));
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        &label,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Disk Sniffer — 磁盘空间分析")
+    .inner_size(1280.0, 820.0)
+    .build()
+    .map_err(|e| e.to_string())?;
+    Ok(label)
 }
 
 #[tauri::command]
 pub async fn layout_tree(
+    window: Window,
     state: State<'_, Arc<AppState>>,
     root_id: u32,
     width: f64,
     height: f64,
     depth: u32,
 ) -> Result<Vec<layout::RectNode>, String> {
-    let tree = current_tree(&state)?;
+    let st = st_of(&state, &window);
+    let tree = current_tree(&st)?;
     if root_id as usize >= tree.arena.len() {
         return Err(format!("无效的节点 id：{root_id}"));
     }
     let depth = depth.clamp(1, 8);
-    let show_free = state.show_free.load(Ordering::Relaxed);
-    let show_unaccessible = state.show_unaccessible.load(Ordering::Relaxed);
+    let show_free = st.show_free.load(Ordering::Relaxed);
+    let show_unaccessible = st.show_unaccessible.load(Ordering::Relaxed);
     Ok(layout::layout(
         &tree.arena,
         root_id,
@@ -133,8 +179,9 @@ pub async fn layout_tree(
 }
 
 #[tauri::command]
-pub async fn node_path(state: State<'_, Arc<AppState>>, id: u32) -> Result<String, String> {
-    let tree = current_tree(&state)?;
+pub async fn node_path(window: Window, state: State<'_, Arc<AppState>>, id: u32) -> Result<String, String> {
+    let st = st_of(&state, &window);
+    let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
         return Err(format!("无效的节点 id：{id}"));
     }
@@ -142,8 +189,9 @@ pub async fn node_path(state: State<'_, Arc<AppState>>, id: u32) -> Result<Strin
 }
 
 #[tauri::command]
-pub async fn reveal_node(state: State<'_, Arc<AppState>>, id: u32) -> Result<(), String> {
-    let tree = current_tree(&state)?;
+pub async fn reveal_node(window: Window, state: State<'_, Arc<AppState>>, id: u32) -> Result<(), String> {
+    let st = st_of(&state, &window);
+    let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
         return Err(format!("无效的节点 id：{id}"));
     }
@@ -153,9 +201,8 @@ pub async fn reveal_node(state: State<'_, Arc<AppState>>, id: u32) -> Result<(),
     Ok(())
 }
 
-fn current_tree(state: &State<'_, Arc<AppState>>) -> Result<Tree, String> {
-    state
-        .tree
+fn current_tree(st: &Arc<WindowScanState>) -> Result<Tree, String> {
+    st.tree
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()

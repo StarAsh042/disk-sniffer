@@ -2,9 +2,11 @@
 //!
 //! 文件树用 arena（Vec<Node>）存储，节点 id 就是数组下标。
 //! 构造时保证「子节点下标 > 父节点下标」，因此聚合可以直接倒序累加。
+//! 扫描状态按窗口 label 隔离，支持多窗口并行扫描、事件定向推送。
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +75,8 @@ mod tests {
     }
 }
 
-pub struct AppState {
+/// 每个窗口独立的扫描状态。
+pub struct WindowScanState {
     pub tree: Mutex<Option<Tree>>,
     /// 实时预览视口（前端内容区尺寸），由前端在挂载与缩放时同步
     pub viewport: Mutex<(f64, f64)>,
@@ -88,7 +91,7 @@ pub struct AppState {
     pub cancel: AtomicBool,
 }
 
-impl AppState {
+impl WindowScanState {
     pub fn new() -> Self {
         Self {
             tree: Mutex::new(None),
@@ -103,10 +106,34 @@ impl AppState {
     }
 }
 
+/// 全局应用状态：按窗口 label 管理各窗口的扫描状态。
+pub struct AppState {
+    pub windows: Mutex<HashMap<String, Arc<WindowScanState>>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            windows: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 取（或创建）指定窗口的扫描状态。
+    pub fn window(&self, label: &str) -> Arc<WindowScanState> {
+        self.windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(label.to_string())
+            .or_insert_with(|| Arc::new(WindowScanState::new()))
+            .clone()
+    }
+}
+
 /// 扫描进度事件（scan-progress）。
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanProgress {
+    pub label: String,
     pub files: u64,
     pub dirs: u64,
     pub bytes: u64,
@@ -117,6 +144,7 @@ pub struct ScanProgress {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanSummary {
+    pub label: String,
     pub root_id: u32,
     pub root_path: String,
     pub total_size: u64,

@@ -57,6 +57,11 @@ export function setFrameInterval(intervalMs: number): Promise<void> {
   return invoke<void>("set_frame_interval", { intervalMs });
 }
 
+/** 新建一个窗口（独立扫描状态） */
+export function createWindow(): Promise<string> {
+  return invoke<string>("create_window");
+}
+
 /** 同步前端内容区尺寸，实时预览帧按此尺寸布局 */
 export function setViewport(width: number, height: number): Promise<void> {
   return invoke<void>("set_viewport", { width, height });

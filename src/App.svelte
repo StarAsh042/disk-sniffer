@@ -1,0 +1,194 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import Treemap from "./lib/Treemap.svelte";
+  import { cancelScan, isTauri, listDrives, onScanEvent, startScan } from "./lib/api";
+  import { fmtBytes } from "./lib/format";
+  import type { DriveInfo, RectNode, ScanProgress, ScanSummary } from "./lib/types";
+
+  let drives = $state<DriveInfo[]>([]);
+  let path = $state("C:\\");
+  let scanning = $state(false);
+  let progress = $state<ScanProgress | null>(null);
+  let summary = $state<ScanSummary | null>(null);
+  let errorMsg = $state("");
+  let navStack = $state<{ id: number; name: string }[]>([]);
+  let depth = $state(4);
+  let scanGen = $state(0);
+
+  const currentRootId = $derived(navStack.length ? navStack[navStack.length - 1].id : -1);
+
+  onMount(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    onScanEvent((e) => {
+      if (e.type === "progress") {
+        scanning = true;
+        progress = e.data;
+      } else if (e.type === "complete") {
+        scanning = false;
+        progress = null;
+        summary = e.data;
+        if (e.data.cancelled) {
+          errorMsg = "扫描已取消";
+        } else {
+          errorMsg = "";
+          scanGen++;
+          navStack = [{ id: e.data.rootId, name: labelOf(e.data.rootPath) }];
+        }
+      } else {
+        scanning = false;
+        progress = null;
+        errorMsg = e.data;
+      }
+    }).then((u) => {
+      if (disposed) u();
+      else unlisten = u;
+    });
+
+    listDrives()
+      .then((d) => {
+        drives = d;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  });
+
+  function labelOf(p: string): string {
+    const norm = p.replace(/[\\/]+$/, "");
+    const idx = Math.max(norm.lastIndexOf("\\"), norm.lastIndexOf("/"));
+    return idx >= 0 ? norm.slice(idx + 1) : norm || p;
+  }
+
+  async function scan(): Promise<void> {
+    errorMsg = "";
+    summary = null;
+    navStack = [];
+    progress = null;
+    try {
+      await startScan(path);
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
+  async function stop(): Promise<void> {
+    try {
+      await cancelScan();
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  function drill(r: RectNode): void {
+    navStack = [...navStack, { id: r.id, name: r.name }];
+  }
+
+  function goUp(): void {
+    if (navStack.length > 1) navStack = navStack.slice(0, -1);
+  }
+
+  function jump(i: number): void {
+    navStack = navStack.slice(0, i + 1);
+  }
+</script>
+
+<div class="app">
+  <header>
+    <span class="brand">🔍 Disk Sniffer</span>
+    <input
+      class="path"
+      bind:value={path}
+      placeholder="输入要分析的磁盘或目录，如 C:\\"
+      spellcheck="false"
+      onkeydown={(e) => e.key === "Enter" && scan()}
+    />
+    <button class="primary" onclick={scan} disabled={scanning}>
+      {scanning ? "扫描中…" : "扫描"}
+    </button>
+    {#if scanning}
+      <button onclick={stop}>取消</button>
+    {/if}
+    <label class="depth">
+      层级
+      <select bind:value={depth}>
+        {#each [2, 3, 4, 5, 6] as d (d)}
+          <option value={d}>{d}</option>
+        {/each}
+      </select>
+    </label>
+  </header>
+
+  <nav class="crumbs">
+    <button onclick={goUp} disabled={navStack.length <= 1} title="上一级 (Esc)">↑</button>
+    {#if navStack.length === 0}
+      <span class="muted">未加载任何扫描结果</span>
+    {:else}
+      {#each navStack as crumb, i (crumb.id)}
+        {#if i > 0}<span class="sep">›</span>{/if}
+        {#if i === navStack.length - 1}
+          <span class="crumb current">{crumb.name}</span>
+        {:else}
+          <button class="crumb" onclick={() => jump(i)}>{crumb.name}</button>
+        {/if}
+      {/each}
+    {/if}
+  </nav>
+
+  {#if scanning}
+    <div class="scanbar">
+      <div class="indeterminate"></div>
+      <span class="scaninfo">
+        {#if progress}
+          已扫描 {progress.files.toLocaleString()} 文件 / {progress.dirs.toLocaleString()} 目录 · {fmtBytes(progress.bytes)}
+          <span class="cur">{progress.current}</span>
+        {:else}
+          准备扫描…
+        {/if}
+      </span>
+    </div>
+  {/if}
+
+  {#if errorMsg && !scanning}
+    <div class="error">{errorMsg}</div>
+  {/if}
+
+  <main>
+    {#if currentRootId >= 0}
+      <Treemap rootId={currentRootId} depth={depth} scanGen={scanGen} onDrill={drill} onUp={goUp} />
+    {:else}
+      <div class="welcome">
+        <h1>🔍 Disk Sniffer</h1>
+        <p class="muted">输入路径或选择磁盘，点击「扫描」开始分析空间占用。</p>
+        <div class="drives">
+          {#each drives as d (d.mount)}
+            <button onclick={() => { path = d.mount; scan(); }}>
+              <b>{d.mount}</b>
+              <span>共 {fmtBytes(d.total)} · 可用 {fmtBytes(d.free)}</span>
+            </button>
+          {/each}
+        </div>
+        {#if !isTauri}
+          <p class="hint muted">当前为浏览器 Mock 模式，数据为随机生成的演示数据。</p>
+        {/if}
+      </div>
+    {/if}
+  </main>
+
+  <footer>
+    {#if summary && !scanning && !summary.cancelled}
+      <span>总大小 <b>{fmtBytes(summary.totalSize)}</b></span>
+      <span>{summary.files.toLocaleString()} 文件 · {summary.dirs.toLocaleString()} 目录</span>
+      {#if summary.errors + summary.skipped > 0}
+        <span class="muted">{summary.errors + summary.skipped} 项跳过/出错</span>
+      {/if}
+      <span class="muted">耗时 {(summary.durationMs / 1000).toFixed(1)}s</span>
+    {:else}
+      <span class="muted">双击目录下钻 · Esc 返回上级 · 右键更多操作</span>
+    {/if}
+  </footer>
+</div>

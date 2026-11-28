@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { layoutTree, nodePath, revealNode, setViewport } from "./api";
+  import { layoutTree, nodePath, setViewport } from "./api";
   import { fmtBytes, fmtPct } from "./format";
   import type { RectNode, ScanFrame } from "./types";
 
@@ -23,7 +23,6 @@
   let rects = $state<RectNode[]>([]);
   let hover = $state<RectNode | null>(null);
   let tip = $state<{ x: number; y: number; rect: RectNode; path: string } | null>(null);
-  let menu = $state<{ x: number; y: number; rect: RectNode; path: string } | null>(null);
 
   const pathCache = new Map<number, string>();
   let layoutSeq = 0;
@@ -66,7 +65,6 @@
         rects = r;
         hover = null;
         tip = null;
-        menu = null;
       }
     } catch (e) {
       console.error(e);
@@ -95,7 +93,6 @@
       rects = f.rects;
       hover = null;
       tip = null;
-      menu = null;
     }
   });
   // 数据或悬停变化 → 重绘
@@ -183,7 +180,6 @@
     if (cached) return cached;
     void nodePath(id).then((s) => {
       pathCache.set(id, s);
-      if (menu && menu.rect.id === id) menu = { ...menu, path: s };
       if (tip && tip.rect.id === id) tip = { ...tip, path: s };
     });
     return "…";
@@ -214,8 +210,8 @@
     tip = null;
   }
 
-  function onDblClick(ev: MouseEvent): void {
-    if (scanning) return; // 扫描中树未发布，暂不下钻
+  function onClick(ev: MouseEvent): void {
+    if (scanning) return; // 扫描中树未发布，暂不进入下一级
     if (!canvas) return;
     const b = canvas.getBoundingClientRect();
     const r = rectAt(ev.clientX - b.left, ev.clientY - b.top);
@@ -224,61 +220,17 @@
 
   function onContextMenu(ev: MouseEvent): void {
     ev.preventDefault();
-    if (scanning) return; // 扫描中不提供定位/复制菜单
-    if (!canvas) return;
-    const b = canvas.getBoundingClientRect();
-    const r = rectAt(ev.clientX - b.left, ev.clientY - b.top);
-    if (!r) {
-      menu = null;
-      return;
-    }
-    menu = { x: ev.clientX - b.left, y: ev.clientY - b.top, rect: r, path: pathFor(r.id) };
-  }
-
-  function closeOnOutside(ev: PointerEvent): void {
-    if (menu && !(ev.target as HTMLElement | null)?.closest?.(".ctxmenu")) menu = null;
-  }
-
-  function onKeydown(ev: KeyboardEvent): void {
-    if (ev.key !== "Escape") return;
-    if (menu) {
-      menu = null;
-      return;
-    }
-    if (tip) {
-      tip = null;
-      return;
-    }
+    if (scanning) return;
     onUp();
   }
-
-  async function reveal(id: number): Promise<void> {
-    try {
-      await revealNode(id);
-    } catch (e) {
-      console.error(e);
-    }
-    menu = null;
-  }
-
-  async function copyPath(p: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(p);
-    } catch {
-      /* 剪贴板不可用时忽略 */
-    }
-    menu = null;
-  }
 </script>
-
-<svelte:window onkeydown={onKeydown} onpointerdown={closeOnOutside} />
 
 <div bind:this={wrap} class="treemap-wrap" class:empty={rects.length === 0}>
   <canvas
     bind:this={canvas}
     onpointermove={onPointerMove}
     onpointerleave={onPointerLeave}
-    ondblclick={onDblClick}
+    onclick={onClick}
     oncontextmenu={onContextMenu}
   ></canvas>
 
@@ -298,16 +250,6 @@
 
   {#if scanning}
     <div class="scan-badge">🔍 扫描中 · 实时预览</div>
-  {/if}
-
-  {#if menu}
-    <div class="ctxmenu" style="left:{menu.x}px;top:{menu.y}px">
-      {#if menu.rect.isDir}
-        <button onclick={() => { onDrill(menu!.rect); menu = null; }}>进入</button>
-      {/if}
-      <button onclick={() => reveal(menu!.rect.id)}>在资源管理器中显示</button>
-      <button onclick={() => copyPath(menu!.path)}>复制路径</button>
-    </div>
   {/if}
 </div>
 
@@ -359,28 +301,5 @@
     color: var(--muted);
     font-size: 11px;
     word-break: break-all;
-  }
-  .ctxmenu {
-    position: absolute;
-    z-index: 20;
-    display: flex;
-    flex-direction: column;
-    min-width: 180px;
-    padding: 4px;
-    background: #1a1f29;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-  }
-  .ctxmenu button {
-    background: transparent;
-    border: none;
-    border-radius: 5px;
-    padding: 6px 10px;
-    text-align: left;
-  }
-  .ctxmenu button:hover {
-    background: #263043;
-    color: #fff;
   }
 </style>

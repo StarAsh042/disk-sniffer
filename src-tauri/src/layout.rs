@@ -26,6 +26,8 @@ pub struct RectNode {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    /// 扫描过程中的临时数据：大小为已扫描部分的下界
+    pub provisional: bool,
 }
 
 struct R {
@@ -77,6 +79,7 @@ fn recurse(
         y,
         w,
         h,
+        provisional: false,
     });
     if out.len() >= max_rects || depth >= max_depth || node.children.is_empty() {
         return;
@@ -290,5 +293,80 @@ mod tests {
             assert!(r.w.is_finite() && r.h.is_finite() && r.w > 0.0 && r.h > 0.0);
             assert!(r.x + r.w <= 800.01 && r.y + r.h <= 600.01);
         }
+    }
+
+    /// 实时预览帧预算基准：100 万文件规模下，浅层布局与单帧序列化
+    /// 必须远低于帧间隔（200ms）。默认忽略，显式运行：
+    /// cargo test -- --ignored --nocapture benchmark_frame_layout
+    #[test]
+    #[ignore]
+    fn benchmark_frame_layout_on_1m_nodes() {
+        use std::time::Instant;
+
+        // root → 40 个一级目录 → 各 25 个二级目录 → 各 1000 个文件 ≈ 100 万文件
+        let mut arena: Vec<Node> = Vec::with_capacity(1_100_000);
+        arena.push(Node {
+            name: "root".into(),
+            parent: None,
+            kind: Kind::Dir,
+            size: 0,
+            children: Vec::new(),
+        });
+        for i in 0..40u32 {
+            let top = arena.len() as u32;
+            arena.push(Node {
+                name: format!("dir_{i}"),
+                parent: Some(0),
+                kind: Kind::Dir,
+                size: 0,
+                children: Vec::new(),
+            });
+            arena[0].children.push(top);
+            for j in 0..25u32 {
+                let sub = arena.len() as u32;
+                arena.push(Node {
+                    name: format!("sub_{i}_{j}"),
+                    parent: Some(top),
+                    kind: Kind::Dir,
+                    size: 0,
+                    children: Vec::with_capacity(1000),
+                });
+                arena[top as usize].children.push(sub);
+                for k in 0..1000u32 {
+                    let f = arena.len() as u32;
+                    let size = ((k * 7919 % 997) as u64) * 1_000_000;
+                    arena.push(Node {
+                        name: format!("file_{i}_{j}_{k}.bin"),
+                        parent: Some(sub),
+                        kind: Kind::File,
+                        size,
+                        children: Vec::new(),
+                    });
+                    arena[sub as usize].children.push(f);
+                }
+            }
+        }
+        aggregate_sizes(&mut arena);
+        assert_eq!(arena.len(), 1_001_041);
+
+        let t0 = Instant::now();
+        let rects = layout(&arena, 0, 1280.0, 720.0, 3, 2000);
+        let layout_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let t1 = Instant::now();
+        let json = serde_json::to_string(&rects).unwrap();
+        let json_ms = t1.elapsed().as_secs_f64() * 1e3;
+
+        println!(
+            "nodes={} rects={} layout={:.2}ms json={}bytes({:.0}KB) json={:.2}ms",
+            arena.len(),
+            rects.len(),
+            layout_ms,
+            json.len(),
+            json.len() as f64 / 1024.0,
+            json_ms
+        );
+        assert!(rects.len() <= 2000, "矩形数超上限: {}", rects.len());
+        assert!(layout_ms < 50.0, "实时帧布局耗时过长: {layout_ms}ms");
+        assert!(json.len() < 400_000, "单帧 JSON 超预算: {} bytes", json.len());
     }
 }

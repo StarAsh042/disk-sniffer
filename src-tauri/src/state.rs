@@ -8,6 +8,11 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
+/// 实时预览帧参数：扫描线程按此节拍推送预览，布局只到浅层、限制矩形总量。
+pub const FRAME_INTERVAL_MS: u64 = 200;
+pub const FRAME_MAX_DEPTH: u32 = 3;
+pub const FRAME_MAX_RECTS: usize = 2000;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Dir,
@@ -65,6 +70,8 @@ mod tests {
 
 pub struct AppState {
     pub tree: Mutex<Option<Tree>>,
+    /// 实时预览视口（前端内容区尺寸），由前端在挂载与缩放时同步
+    pub viewport: Mutex<(f64, f64)>,
     pub scanning: AtomicBool,
     pub cancel: AtomicBool,
 }
@@ -73,6 +80,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             tree: Mutex::new(None),
+            viewport: Mutex::new((1280.0, 720.0)),
             scanning: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
         }

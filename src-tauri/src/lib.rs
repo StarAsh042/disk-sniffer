@@ -15,6 +15,7 @@ pub fn run() {
             commands::list_drives,
             commands::start_scan,
             commands::cancel_scan,
+            commands::set_viewport,
             commands::layout_tree,
             commands::node_path,
             commands::reveal_node,

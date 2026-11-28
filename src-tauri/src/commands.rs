@@ -61,6 +61,17 @@ pub async fn cancel_scan(state: State<'_, Arc<AppState>>) -> Result<(), String> 
     Ok(())
 }
 
+/// 前端在挂载与窗口缩放时同步内容区尺寸，实时预览帧按此尺寸布局。
+#[tauri::command]
+pub async fn set_viewport(
+    state: State<'_, Arc<AppState>>,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    *state.viewport.lock().unwrap_or_else(|e| e.into_inner()) = (width, height);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn layout_tree(
     state: State<'_, Arc<AppState>>,

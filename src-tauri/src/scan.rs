@@ -10,9 +10,24 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tauri::Emitter;
 
-use crate::state::{AppState, Kind, Node, ScanProgress, ScanSummary, Tree};
+use crate::layout::{self, RectNode};
+use crate::state::{
+    AppState, Kind, Node, ScanProgress, ScanSummary, Tree, FRAME_INTERVAL_MS, FRAME_MAX_DEPTH,
+    FRAME_MAX_RECTS,
+};
+
+/// 实时预览帧事件（scan-frame）：扫描进行中的顶层浅布局。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanFramePayload {
+    pub frame_index: u32,
+    pub rects: Vec<RectNode>,
+    pub width: f64,
+    pub height: f64,
+}
 
 /// 文件入树时沿父链即时累加大小（增量聚合）：
 /// 实时预览帧与扫描完成后的最终大小由此保持一致。
@@ -106,6 +121,7 @@ fn scan_inner(app: &tauri::AppHandle, state: &Arc<AppState>, root_path: &str) {
 
     let mut last_emit = Instant::now();
     let mut last_dir = root_path.to_string();
+    let mut frame_index: u32 = 0;
 
     let walk = jwalk::WalkDir::new(&root).process_read_dir(|_depth, _path, _state, children| {
         // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环
@@ -166,10 +182,21 @@ fn scan_inner(app: &tauri::AppHandle, state: &Arc<AppState>, root_path: &str) {
             bytes.fetch_add(size, Ordering::Relaxed);
         }
 
-        // 节流：每 200ms 发一次进度事件
+        // 节流：按帧间隔推送实时预览帧与进度
         let now = Instant::now();
-        if now.duration_since(last_emit) >= Duration::from_millis(200) {
+        if now.duration_since(last_emit) >= Duration::from_millis(FRAME_INTERVAL_MS) {
             last_emit = now;
+            frame_index += 1;
+            let (vw, vh) = *state.viewport.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rects =
+                layout::layout(&arena, root_id, vw, vh, FRAME_MAX_DEPTH, FRAME_MAX_RECTS);
+            for r in &mut rects {
+                r.provisional = true;
+            }
+            let _ = app.emit(
+                "scan-frame",
+                ScanFramePayload { frame_index, rects, width: vw, height: vh },
+            );
             let _ = app.emit(
                 "scan-progress",
                 ScanProgress {

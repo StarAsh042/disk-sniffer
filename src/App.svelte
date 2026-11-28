@@ -3,12 +3,13 @@
   import Treemap from "./lib/Treemap.svelte";
   import { cancelScan, isTauri, listDrives, onScanEvent, startScan } from "./lib/api";
   import { fmtBytes } from "./lib/format";
-  import type { DriveInfo, RectNode, ScanProgress, ScanSummary } from "./lib/types";
+  import type { DriveInfo, RectNode, ScanFrame, ScanProgress, ScanSummary } from "./lib/types";
 
   let drives = $state<DriveInfo[]>([]);
   let path = $state("C:\\");
   let scanning = $state(false);
   let progress = $state<ScanProgress | null>(null);
+  let preview = $state<ScanFrame | null>(null);
   let summary = $state<ScanSummary | null>(null);
   let errorMsg = $state("");
   let navStack = $state<{ id: number; name: string }[]>([]);
@@ -22,12 +23,16 @@
     let unlisten: (() => void) | null = null;
 
     onScanEvent((e) => {
-      if (e.type === "progress") {
+      if (e.type === "frame") {
+        scanning = true;
+        preview = e.data;
+      } else if (e.type === "progress") {
         scanning = true;
         progress = e.data;
       } else if (e.type === "complete") {
         scanning = false;
         progress = null;
+        preview = null;
         summary = e.data;
         if (e.data.cancelled) {
           errorMsg = "扫描已取消";
@@ -39,6 +44,7 @@
       } else {
         scanning = false;
         progress = null;
+        preview = null;
         errorMsg = e.data;
       }
     }).then((u) => {
@@ -69,6 +75,7 @@
     summary = null;
     navStack = [];
     progress = null;
+    preview = null;
     try {
       await startScan(path);
     } catch (e) {
@@ -126,7 +133,11 @@
   <nav class="crumbs">
     <button onclick={goUp} disabled={navStack.length <= 1} title="上一级 (Esc)">↑</button>
     {#if navStack.length === 0}
-      <span class="muted">未加载任何扫描结果</span>
+      {#if scanning}
+        <span class="muted">正在扫描 {path} …</span>
+      {:else}
+        <span class="muted">未加载任何扫描结果</span>
+      {/if}
     {:else}
       {#each navStack as crumb, i (crumb.id)}
         {#if i > 0}<span class="sep">›</span>{/if}
@@ -158,8 +169,16 @@
   {/if}
 
   <main>
-    {#if currentRootId >= 0}
-      <Treemap rootId={currentRootId} depth={depth} scanGen={scanGen} onDrill={drill} onUp={goUp} />
+    {#if currentRootId >= 0 || scanning}
+      <Treemap
+        rootId={currentRootId}
+        depth={depth}
+        scanGen={scanGen}
+        scanning={scanning}
+        preview={preview}
+        onDrill={drill}
+        onUp={goUp}
+      />
     {:else}
       <div class="welcome">
         <h1>🔍 Disk Sniffer</h1>

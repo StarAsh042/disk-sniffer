@@ -1,18 +1,22 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { layoutTree, nodePath, revealNode } from "./api";
+  import { layoutTree, nodePath, revealNode, setViewport } from "./api";
   import { fmtBytes, fmtPct } from "./format";
-  import type { RectNode } from "./types";
+  import type { RectNode, ScanFrame } from "./types";
 
   type Props = {
     rootId: number;
     depth: number;
     /** 重新扫描的代号：变化时强制重新布局 */
     scanGen: number;
+    /** 扫描进行中：渲染实时预览帧并限制交互 */
+    scanning: boolean;
+    /** 扫描线程推送的实时预览帧 */
+    preview: ScanFrame | null;
     onDrill: (r: RectNode) => void;
     onUp: () => void;
   };
-  let { rootId, depth, scanGen, onDrill, onUp }: Props = $props();
+  let { rootId, depth, scanGen, scanning, preview, onDrill, onUp }: Props = $props();
 
   let wrap = $state<HTMLDivElement>();
   let canvas = $state<HTMLCanvasElement>();
@@ -26,7 +30,10 @@
   let raf = 0;
 
   onMount(() => {
-    const ro = new ResizeObserver(() => scheduleLayout());
+    const ro = new ResizeObserver(() => {
+      syncViewport();
+      scheduleLayout();
+    });
     ro.observe(wrap!);
     return () => {
       ro.disconnect();
@@ -34,12 +41,23 @@
     };
   });
 
+  // 视口尺寸同步给后端（实时预览帧按此布局），防抖 150ms
+  let viewportTimer: ReturnType<typeof setTimeout> | null = null;
+  function syncViewport(): void {
+    if (!wrap) return;
+    if (viewportTimer) clearTimeout(viewportTimer);
+    viewportTimer = setTimeout(() => {
+      if (!wrap) return;
+      void setViewport(wrap.clientWidth, wrap.clientHeight);
+    }, 150);
+  }
+
   async function relayout(): Promise<void> {
     const seq = ++layoutSeq;
     const w = wrap?.clientWidth ?? 0;
     const h = wrap?.clientHeight ?? 0;
     if (rootId < 0 || w < 20 || h < 20) {
-      rects = [];
+      if (!scanning) rects = []; // 扫描中交给预览帧驱动
       return;
     }
     try {
@@ -61,13 +79,24 @@
     raf = requestAnimationFrame(() => void relayout());
   }
 
-  // rootId / depth / scanGen 变化 → 重新布局
+  // rootId / depth / scanGen / scanning 变化 → 重新布局
   $effect(() => {
     void rootId;
     void depth;
     void scanGen;
+    void scanning;
     pathCache.clear();
-    scheduleLayout();
+    if (!scanning) scheduleLayout();
+  });
+  // 扫描中的实时预览帧直接驱动画布
+  $effect(() => {
+    const f = preview;
+    if (scanning && f) {
+      rects = f.rects;
+      hover = null;
+      tip = null;
+      menu = null;
+    }
   });
   // 数据或悬停变化 → 重绘
   $effect(() => {
@@ -133,7 +162,7 @@
     }
     if (r.h >= 28) {
       ctx.fillStyle = "rgba(215,224,238,0.6)";
-      ctx.fillText(fmtBytes(r.size), r.x + 4, r.y + 15);
+      ctx.fillText(`${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`, r.x + 4, r.y + 15);
     }
     ctx.restore();
   }
@@ -172,7 +201,8 @@
         x: Math.min(px + 14, wrap.clientWidth - 260),
         y: Math.min(py + 16, wrap.clientHeight - 92),
         rect: r,
-        path: pathFor(r.id),
+        // 扫描中树未发布，路径不可用，由模板降级显示
+        path: r.provisional ? "" : pathFor(r.id),
       };
     } else {
       tip = null;
@@ -185,6 +215,7 @@
   }
 
   function onDblClick(ev: MouseEvent): void {
+    if (scanning) return; // 扫描中树未发布，暂不下钻
     if (!canvas) return;
     const b = canvas.getBoundingClientRect();
     const r = rectAt(ev.clientX - b.left, ev.clientY - b.top);
@@ -193,6 +224,7 @@
 
   function onContextMenu(ev: MouseEvent): void {
     ev.preventDefault();
+    if (scanning) return; // 扫描中不提供定位/复制菜单
     if (!canvas) return;
     const b = canvas.getBoundingClientRect();
     const r = rectAt(ev.clientX - b.left, ev.clientY - b.top);
@@ -254,10 +286,18 @@
     <div class="tip" style="left:{tip.x}px;top:{tip.y}px">
       <div class="tip-name">{tip.rect.name}</div>
       <div class="tip-row">
-        {fmtBytes(tip.rect.size)}{tip.rect.parentSize > 0 ? ` · 占父目录 ${fmtPct(tip.rect.size, tip.rect.parentSize)}` : ""}
+        {tip.rect.provisional ? "≥ " : ""}{fmtBytes(tip.rect.size)}{tip.rect.parentSize > 0 ? ` · 占父目录 ${fmtPct(tip.rect.size, tip.rect.parentSize)}` : ""}
       </div>
-      <div class="tip-row muted">{tip.path}</div>
+      {#if tip.rect.provisional}
+        <div class="tip-row muted">扫描中 · 完整路径完成后可用</div>
+      {:else}
+        <div class="tip-row muted">{tip.path}</div>
+      {/if}
     </div>
+  {/if}
+
+  {#if scanning}
+    <div class="scan-badge">🔍 扫描中 · 实时预览</div>
   {/if}
 
   {#if menu}
@@ -279,6 +319,19 @@
   }
   canvas {
     display: block;
+  }
+  .scan-badge {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 5;
+    padding: 3px 12px;
+    background: rgba(20, 26, 36, 0.88);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--accent);
+    font-size: 11px;
+    pointer-events: none;
   }
   .treemap-wrap.empty canvas {
     cursor: default;

@@ -2,7 +2,7 @@
  * 后端调用封装。在浏览器（非 Tauri）环境自动切换到 Mock 实现，
  * 方便 `npm run dev` 直接调试 UI。
  */
-import type { DriveInfo, RectNode, ScanEvent, ScanProgress, ScanSummary } from "./types";
+import type { DriveInfo, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -23,6 +23,7 @@ export async function onScanEvent(handler: (e: ScanEvent) => void): Promise<() =
   const { listen } = await import("@tauri-apps/api/event");
   const unlisteners = await Promise.all([
     listen<ScanProgress>("scan-progress", (e) => handler({ type: "progress", data: e.payload })),
+    listen<ScanFrame>("scan-frame", (e) => handler({ type: "frame", data: e.payload })),
     listen<ScanSummary>("scan-complete", (e) => handler({ type: "complete", data: e.payload })),
     listen<string>("scan-error", (e) => handler({ type: "error", data: e.payload })),
   ]);
@@ -39,6 +40,11 @@ export function startScan(path: string): Promise<void> {
 
 export function cancelScan(): Promise<void> {
   return invoke<void>("cancel_scan");
+}
+
+/** 同步前端内容区尺寸，实时预览帧按此尺寸布局 */
+export function setViewport(width: number, height: number): Promise<void> {
+  return invoke<void>("set_viewport", { width, height });
 }
 
 export function layoutTree(

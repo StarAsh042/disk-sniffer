@@ -142,7 +142,7 @@ function mockLayout(rootId: number, width: number, height: number, maxDepth: num
   const PAD_SIDE = 2;
   const recurse = (id: number, x: number, y: number, w: number, h: number, depth: number, parentSize: number) => {
     const n = nodes[id];
-    out.push({ id, name: n.name, size: n.size, parentSize, isDir: n.isDir, depth, x, y, w, h });
+    out.push({ id, name: n.name, size: n.size, parentSize, isDir: n.isDir, depth, x, y, w, h, provisional: false });
     if (out.length >= 10000 || depth >= maxDepth || !n.children.length) return;
     const ix = x + PAD_SIDE, iy = y + PAD_TOP;
     const iw = w - PAD_SIDE * 2, ih = h - PAD_TOP - PAD_SIDE;
@@ -172,6 +172,7 @@ function mockPath(id: number): string {
 
 const listeners = new Set<(e: ScanEvent) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
+let viewport = { width: 1280, height: 720 };
 
 function stopSim(): void {
   if (timer) {
@@ -195,6 +196,18 @@ function simulateScan(path: string): void {
           current: `${path}模拟\\目录${tick}`,
         },
       });
+    }
+    // 每两拍推送一帧实时预览：矩形按绘制顺序逐批出现，模拟块增长
+    if (tick % 2 === 0) {
+      const all = mockLayout(0, viewport.width, viewport.height, 3);
+      const count = Math.min(all.length, Math.max(6, Math.floor((all.length * tick) / 14)));
+      const rects = all.slice(0, count).map((r) => ({ ...r, provisional: true }));
+      for (const l of listeners) {
+        l({
+          type: "frame",
+          data: { frameIndex: tick / 2, rects, width: viewport.width, height: viewport.height },
+        });
+      }
     }
     if (tick >= 14) {
       stopSim();
@@ -235,6 +248,12 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
       ] as DriveInfo[];
     case "start_scan":
       simulateScan((args.path as string) || "C:\\");
+      return null;
+    case "set_viewport":
+      viewport = {
+        width: (args.width as number) || 1280,
+        height: (args.height as number) || 720,
+      };
       return null;
     case "cancel_scan":
       stopSim();

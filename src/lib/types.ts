@@ -18,6 +18,16 @@ export interface RectNode {
   y: number;
   w: number;
   h: number;
+  /** 扫描中的临时数据：大小为已扫描部分的下界 */
+  provisional: boolean;
+}
+
+/** 扫描进行中推送的实时预览帧（浅层布局） */
+export interface ScanFrame {
+  frameIndex: number;
+  rects: RectNode[];
+  width: number;
+  height: number;
 }
 
 export interface ScanProgress {
@@ -41,5 +51,6 @@ export interface ScanSummary {
 
 export type ScanEvent =
   | { type: "progress"; data: ScanProgress }
+  | { type: "frame"; data: ScanFrame }
   | { type: "complete"; data: ScanSummary }
   | { type: "error"; data: string };

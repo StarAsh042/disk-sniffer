@@ -65,8 +65,8 @@ select:focus {
 
 .app {
   height: 100%;
-  display: grid;
-  grid-template-rows: auto auto auto 1fr auto;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---------- 顶部工具栏 ---------- */
@@ -181,6 +181,7 @@ header {
 /* ---------- 主区域 ---------- */
 main {
   position: relative;
+  flex: 1;
   min-height: 0;
   overflow: hidden;
 }

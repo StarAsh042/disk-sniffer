@@ -21,6 +21,7 @@
   let paused = $state(false);
   let showFree = $state(false);
   let showUnacc = $state(false);
+  let filterText = $state("");
   let progress = $state<ScanProgress | null>(null);
   let preview = $state<ScanFrame | null>(null);
   let summary = $state<ScanSummary | null>(null);
@@ -165,6 +166,7 @@
     progress = null;
     preview = null;
     paused = false;
+    filterText = "";
     try {
       await startScan(path);
     } catch (e) {
@@ -251,6 +253,13 @@
   </header>
 
   <div class="bar">
+    <input
+      id="filter-input"
+      class="filter"
+      bind:value={filterText}
+      placeholder="过滤：*.jpg、>100MB（逗号分隔）"
+      spellcheck="false"
+    />
     <button onclick={revealCurrent} disabled={!canAct} title="在资源管理器中打开当前目录">
       📂 打开位置
     </button>
@@ -332,6 +341,7 @@
         preview={preview}
         showFree={showFree}
         showUnacc={showUnacc}
+        filterText={filterText}
         onDrill={drill}
         onUp={goUp}
       />

@@ -16,10 +16,12 @@
     /** 可用空间 / 不可访问空间显示开关（后端布局已过滤，变化触发重布局） */
     showFree: boolean;
     showUnacc: boolean;
+    /** 文本过滤：*.jpg、>100MB，逗号分隔，仅影响显示 */
+    filterText: string;
     onDrill: (r: RectNode) => void;
     onUp: () => void;
   };
-  let { rootId, depth, scanGen, scanning, preview, showFree, showUnacc, onDrill, onUp }: Props =
+  let { rootId, depth, scanGen, scanning, preview, showFree, showUnacc, filterText, onDrill, onUp }: Props =
     $props();
 
   let wrap = $state<HTMLDivElement>();
@@ -112,6 +114,45 @@
     draw();
   });
 
+  // ---------- 文本过滤（通配符 + 大小阈值，仅影响显示） ----------
+
+  function compileFilter(text: string): ((r: RectNode) => boolean) | null {
+    const parts = text
+      .split(/[，,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return null;
+    const unit: Record<string, number> = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 };
+    const matchers = parts.map((p) => {
+      const gt = p.match(/^>\s*([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+      if (gt) {
+        const n = parseFloat(gt[1]) * (unit[gt[2].toUpperCase()] ?? 1);
+        return (r: RectNode) => r.size > n;
+      }
+      const lt = p.match(/^<\s*([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+      if (lt) {
+        const n = parseFloat(lt[1]) * (unit[lt[2].toUpperCase()] ?? 1);
+        return (r: RectNode) => r.size < n;
+      }
+      if (p.includes("*") || p.includes("?")) {
+        const re = new RegExp(
+          "^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$",
+          "i",
+        );
+        return (r: RectNode) => re.test(r.name);
+      }
+      const lower = p.toLowerCase();
+      return (r: RectNode) => r.name.toLowerCase().includes(lower);
+    });
+    return (r: RectNode) => matchers.some((m) => m(r));
+  }
+
+  const displayRects = $derived.by(() => {
+    const matcher = compileFilter(filterText);
+    if (!matcher) return rects;
+    return rects.filter((r) => r.depth === 0 || matcher(r));
+  });
+
   // ---------- 绘制 ----------
 
   const HUES = [210, 186, 262, 152, 28, 328];
@@ -142,7 +183,7 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.textBaseline = "top";
-    for (const r of rects) {
+    for (const r of displayRects) {
       const hot = hover !== null && hover.id === r.id;
       ctx.fillStyle = fillColor(r, hot);
       ctx.fillRect(r.x, r.y, r.w, r.h);
@@ -183,7 +224,7 @@
   function rectAt(px: number, py: number): RectNode | null {
     // 数组先父后子，取最后一个命中的即是最上层（最深层）矩形
     let found: RectNode | null = null;
-    for (const r of rects) {
+    for (const r of displayRects) {
       if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) found = r;
     }
     return found;
@@ -273,6 +314,10 @@
   {#if scanning}
     <div class="scan-badge">🔍 扫描中 · 实时预览</div>
   {/if}
+
+  {#if filterText.trim()}
+    <div class="filter-chip">过滤命中 {Math.max(0, displayRects.length - 1)} / {Math.max(0, rects.length - 1)}</div>
+  {/if}
 </div>
 
 <style>
@@ -294,6 +339,19 @@
     border: 1px solid var(--border);
     border-radius: 999px;
     color: var(--accent);
+    font-size: 11px;
+    pointer-events: none;
+  }
+  .filter-chip {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 5;
+    padding: 3px 12px;
+    background: rgba(20, 26, 36, 0.88);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted);
     font-size: 11px;
     pointer-events: none;
   }

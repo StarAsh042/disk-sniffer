@@ -93,6 +93,11 @@ header.bar,
   flex: 1;
   min-width: 120px;
 }
+.filter {
+  flex: 1;
+  min-width: 160px;
+}
+
 .depth-ctl {
   display: flex;
   align-items: center;

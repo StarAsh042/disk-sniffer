@@ -26,14 +26,54 @@
   let summary = $state<ScanSummary | null>(null);
   let errorMsg = $state("");
   let navStack = $state<{ id: number; name: string }[]>([]);
+  let fwdStack = $state<{ id: number; name: string }[]>([]);
   let depth = $state(4);
   let scanGen = $state(0);
 
   const currentRootId = $derived(navStack.length ? navStack[navStack.length - 1].id : -1);
   const canAct = $derived(currentRootId >= 0 && !scanning);
+  const canGoBack = $derived(navStack.length > 1 && !scanning);
 
   function goHome(): void {
-    if (navStack.length > 1) navStack = navStack.slice(0, 1);
+    if (navStack.length > 1 && !scanning) {
+      fwdStack = [...fwdStack, ...navStack.slice(1).reverse()];
+      navStack = navStack.slice(0, 1);
+    }
+  }
+
+  function goForward(): void {
+    if (fwdStack.length > 0 && !scanning) {
+      navStack = [...navStack, fwdStack[fwdStack.length - 1]];
+      fwdStack = fwdStack.slice(0, -1);
+    }
+  }
+
+  async function rescanCurrent(): Promise<void> {
+    if (currentRootId < 0 || scanning) return;
+    try {
+      path = await nodePath(currentRootId);
+      await scan();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function onKeydown(ev: KeyboardEvent): void {
+    const el = document.activeElement;
+    const tag = el?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (ev.key === "Backspace") {
+      ev.preventDefault();
+      goUp();
+    } else if (ev.key === "F5") {
+      ev.preventDefault();
+      void rescanCurrent();
+    } else if (ev.key === "f" || ev.key === "F") {
+      if (ev.ctrlKey) {
+        ev.preventDefault();
+        document.getElementById("filter-input")?.focus();
+      }
+    }
   }
 
   function depthDown(): void {
@@ -121,6 +161,7 @@
     errorMsg = "";
     summary = null;
     navStack = [];
+    fwdStack = [];
     progress = null;
     preview = null;
     paused = false;
@@ -166,22 +207,34 @@
   }
 
   function drill(r: RectNode): void {
+    fwdStack = [];
     navStack = [...navStack, { id: r.id, name: r.name }];
   }
 
   function goUp(): void {
-    if (navStack.length > 1) navStack = navStack.slice(0, -1);
+    if (navStack.length > 1 && !scanning) {
+      fwdStack = [...fwdStack, navStack[navStack.length - 1]];
+      navStack = navStack.slice(0, -1);
+    }
   }
 
   function jump(i: number): void {
-    navStack = navStack.slice(0, i + 1);
+    if (i < navStack.length - 1 && !scanning) {
+      fwdStack = [...fwdStack, ...navStack.slice(i + 1).reverse()];
+      navStack = navStack.slice(0, i + 1);
+    }
   }
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
 <div class="app">
+
   <header class="bar">
     <span class="brand">🔍</span>
-    <button onclick={goUp} disabled={navStack.length <= 1} title="返回上一级（右键画布同效）">
+    <button onclick={goUp} disabled={!canGoBack} title="后退 (Backspace)">←</button>
+    <button onclick={goForward} disabled={fwdStack.length === 0 || scanning} title="前进">→</button>
+    <button onclick={goUp} disabled={!canGoBack} title="返回上一级（右键画布同效）">
       ⬆ 上一级
     </button>
     <button onclick={goHome} disabled={navStack.length <= 1} title="回到扫描根">🏠 根目录</button>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Treemap from "./lib/Treemap.svelte";
-  import { cancelScan, isTauri, listDrives, onScanEvent, startScan } from "./lib/api";
+  import { cancelScan, isTauri, listDrives, nodePath, onScanEvent, revealNode, startScan } from "./lib/api";
   import { fmtBytes } from "./lib/format";
   import type { DriveInfo, RectNode, ScanFrame, ScanProgress, ScanSummary } from "./lib/types";
 
@@ -17,6 +17,38 @@
   let scanGen = $state(0);
 
   const currentRootId = $derived(navStack.length ? navStack[navStack.length - 1].id : -1);
+  const canAct = $derived(currentRootId >= 0 && !scanning);
+
+  function goHome(): void {
+    if (navStack.length > 1) navStack = navStack.slice(0, 1);
+  }
+
+  function depthDown(): void {
+    depth = Math.max(1, depth - 1);
+  }
+
+  function depthUp(): void {
+    depth = Math.min(8, depth + 1);
+  }
+
+  async function revealCurrent(): Promise<void> {
+    if (currentRootId < 0) return;
+    try {
+      await revealNode(currentRootId);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  async function copyCurrent(): Promise<void> {
+    if (currentRootId < 0) return;
+    try {
+      const p = await nodePath(currentRootId);
+      await navigator.clipboard.writeText(p);
+    } catch (e) {
+      console.error(e);
+    }
+  }
 
   onMount(() => {
     let disposed = false;
@@ -105,8 +137,12 @@
 </script>
 
 <div class="app">
-  <header>
-    <span class="brand">🔍 Disk Sniffer</span>
+  <header class="bar">
+    <span class="brand">🔍</span>
+    <button onclick={goUp} disabled={navStack.length <= 1} title="返回上一级（右键画布同效）">
+      ⬆ 上一级
+    </button>
+    <button onclick={goHome} disabled={navStack.length <= 1} title="回到扫描根">🏠 根目录</button>
     <input
       class="path"
       bind:value={path}
@@ -114,24 +150,24 @@
       spellcheck="false"
       onkeydown={(e) => e.key === "Enter" && scan()}
     />
-    <button class="primary" onclick={scan} disabled={scanning}>
-      {scanning ? "扫描中…" : "扫描"}
+    <button class="primary" onclick={scanning ? stop : scan}>
+      {scanning ? "⏹ 取消" : "🔄 扫描"}
     </button>
-    {#if scanning}
-      <button onclick={stop}>取消</button>
-    {/if}
-    <label class="depth">
-      层级
-      <select bind:value={depth}>
-        {#each [2, 3, 4, 5, 6] as d (d)}
-          <option value={d}>{d}</option>
-        {/each}
-      </select>
-    </label>
   </header>
 
+  <div class="bar">
+    <button onclick={revealCurrent} disabled={!canAct} title="在资源管理器中打开当前目录">
+      📂 打开位置
+    </button>
+    <button onclick={copyCurrent} disabled={!canAct} title="复制当前目录完整路径">📋 复制路径</button>
+    <span class="depth-ctl" title="嵌套层级（1–8）">
+      <button onclick={depthDown} disabled={depth <= 1}>−</button>
+      <span class="depth-val">{depth}</span>
+      <button onclick={depthUp} disabled={depth >= 8}>+</button>
+    </span>
+  </div>
+
   <nav class="crumbs">
-    <button onclick={goUp} disabled={navStack.length <= 1} title="上一级 (Esc)">↑</button>
     {#if navStack.length === 0}
       {#if scanning}
         <span class="muted">正在扫描 {path} …</span>

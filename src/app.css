@@ -69,12 +69,13 @@ select:focus {
   flex-direction: column;
 }
 
-/* ---------- 顶部工具栏 ---------- */
-header {
+/* ---------- 顶部工具栏（两行） ---------- */
+header.bar,
+.bar {
   display: flex;
   gap: 8px;
   align-items: center;
-  padding: 8px 12px;
+  padding: 6px 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
@@ -87,12 +88,19 @@ header {
   flex: 1;
   min-width: 120px;
 }
-.depth {
+.depth-ctl {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--muted);
+  gap: 4px;
   white-space: nowrap;
+}
+.depth-ctl button {
+  padding: 4px 10px;
+}
+.depth-val {
+  min-width: 24px;
+  text-align: center;
+  font-weight: 600;
 }
 
 /* ---------- 面包屑 ---------- */

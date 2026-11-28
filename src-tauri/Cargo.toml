@@ -18,6 +18,9 @@ serde_json = "1"
 jwalk = "0.8"
 sysinfo = "0.33"
 
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 [profile.release]
 lto = true
 codegen-units = 1

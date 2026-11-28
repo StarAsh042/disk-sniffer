@@ -10,17 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
 use crate::layout::{self, RectNode};
 use crate::state::{
-    AppState, Kind, Node, ScanProgress, ScanSummary, Tree, FRAME_INTERVAL_MS, FRAME_MAX_DEPTH,
-    FRAME_MAX_RECTS,
+    AppState, Kind, Node, ScanProgress, ScanSummary, Tree, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
 };
 
 /// 实时预览帧事件（scan-frame）：扫描进行中的顶层浅布局。
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanFramePayload {
     pub frame_index: u32,
@@ -77,8 +76,12 @@ fn display_name(p: &Path) -> String {
         .unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
-/// 扫描入口（运行在独立线程）。
-pub fn run_scan(app: tauri::AppHandle, state: Arc<AppState>, root_path: String) {
+/// 扫描入口（运行在独立线程）。泛型化运行时以便集成测试使用 mock 运行时。
+pub fn run_scan<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: Arc<AppState>,
+    root_path: String,
+) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         scan_inner(&app, &state, &root_path)
     }));
@@ -95,7 +98,76 @@ pub fn run_scan(app: tauri::AppHandle, state: Arc<AppState>, root_path: String) 
     }
 }
 
-fn scan_inner(app: &tauri::AppHandle, state: &Arc<AppState>, root_path: &str) {
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+    use tauri::Listener;
+
+    /// 端到端管线：真实扫描线程 → 增量聚合 → 实时预览帧 → 完成事件。
+    #[test]
+    fn scan_pipeline_emits_frames_and_summary() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        // 临时 fixture：根目录 + 3 个子目录 × 40 个文件
+        let root = std::env::temp_dir().join("disk-sniffer-test-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for d in 0..3u32 {
+            let dir = root.join(format!("dir_{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..40u32 {
+                std::fs::write(dir.join(format!("f_{d}_{f}.txt")), vec![0u8; (f as usize + 1) * 100])
+                    .unwrap();
+            }
+        }
+
+        let frames: Arc<StdMutex<Vec<ScanFramePayload>>> = Arc::new(StdMutex::new(Vec::new()));
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let fr = frames.clone();
+        let sm = summaries.clone();
+        handle.listen("scan-frame", move |ev| {
+            if let Ok(p) = serde_json::from_str::<ScanFramePayload>(ev.payload()) {
+                fr.lock().unwrap().push(p);
+            }
+        });
+        handle.listen("scan-complete", move |ev| {
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
+
+        let st = Arc::new(AppState::new());
+        st.frame_interval_ms.store(0, Ordering::SeqCst);
+        run_scan(handle.clone(), st.clone(), root.to_string_lossy().into_owned());
+
+        // 完成事件：目录 4（根 + 3 子目录）、文件 120、总大小 246,000 字节
+        let s = summaries.lock().unwrap();
+        assert_eq!(s.len(), 1, "scan-complete 应恰好发出一次");
+        assert_eq!(s[0].files, 120);
+        assert_eq!(s[0].dirs, 4);
+        assert_eq!(s[0].total_size, 246_000);
+        assert!(!s[0].cancelled);
+
+        // 预览帧：至少一帧，全部 provisional，首个矩形为根，大小不超过最终值
+        let f = frames.lock().unwrap();
+        assert!(f.len() >= 1, "应至少推送一帧实时预览");
+        let last = f.last().unwrap();
+        assert!(!last.rects.is_empty());
+        assert!(last.rects.iter().all(|r| r.provisional));
+        assert_eq!(last.rects[0].id, s[0].root_id);
+        assert!(f.iter().all(|fr| fr.rects[0].size <= s[0].total_size));
+
+        // 树已发布，且与汇总一致
+        let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
+        assert_eq!(tree.arena[tree.root as usize].size, s[0].total_size);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState>, root_path: &str) {
     let started = Instant::now();
     let files = AtomicU64::new(0);
     let dirs = AtomicU64::new(0);
@@ -184,7 +256,8 @@ fn scan_inner(app: &tauri::AppHandle, state: &Arc<AppState>, root_path: &str) {
 
         // 节流：按帧间隔推送实时预览帧与进度
         let now = Instant::now();
-        if now.duration_since(last_emit) >= Duration::from_millis(FRAME_INTERVAL_MS) {
+        let interval = state.frame_interval_ms.load(Ordering::Relaxed);
+        if now.duration_since(last_emit) >= Duration::from_millis(interval) {
             last_emit = now;
             frame_index += 1;
             let (vw, vh) = *state.viewport.lock().unwrap_or_else(|e| e.into_inner());

@@ -3,7 +3,7 @@
 //! 嵌套布局：先在根矩形里给孩子做 squarify，再对每个目录子块递归。
 //! 输出扁平的矩形列表（先父后子），前端按顺序绘制即可获得正确的遮挡关系。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::state::{Kind, Node};
 
@@ -13,7 +13,7 @@ const MIN_INNER_W: f64 = 16.0;
 const MIN_INNER_H: f64 = 18.0;
 const MIN_INNER_AREA: f64 = 600.0;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RectNode {
     pub id: u32,

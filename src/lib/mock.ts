@@ -173,6 +173,7 @@ function mockPath(id: number): string {
 const listeners = new Set<(e: ScanEvent) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let viewport = { width: 1280, height: 720 };
+let paused = false;
 
 function stopSim(): void {
   if (timer) {
@@ -183,8 +184,10 @@ function stopSim(): void {
 
 function simulateScan(path: string): void {
   stopSim();
+  paused = false;
   let tick = 0;
   timer = setInterval(() => {
+    if (paused) return;
     tick++;
     for (const l of listeners) {
       l({
@@ -255,6 +258,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
         height: (args.height as number) || 720,
       };
       return null;
+    case "toggle_pause":
+      paused = !paused;
+      return paused;
     case "cancel_scan":
       stopSim();
       for (const l of listeners) {

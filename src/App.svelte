@@ -1,13 +1,23 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Treemap from "./lib/Treemap.svelte";
-  import { cancelScan, isTauri, listDrives, nodePath, onScanEvent, revealNode, startScan } from "./lib/api";
+  import {
+    cancelScan,
+    isTauri,
+    listDrives,
+    nodePath,
+    onScanEvent,
+    revealNode,
+    startScan,
+    togglePause,
+  } from "./lib/api";
   import { fmtBytes } from "./lib/format";
   import type { DriveInfo, RectNode, ScanFrame, ScanProgress, ScanSummary } from "./lib/types";
 
   let drives = $state<DriveInfo[]>([]);
   let path = $state("C:\\");
   let scanning = $state(false);
+  let paused = $state(false);
   let progress = $state<ScanProgress | null>(null);
   let preview = $state<ScanFrame | null>(null);
   let summary = $state<ScanSummary | null>(null);
@@ -63,6 +73,7 @@
         progress = e.data;
       } else if (e.type === "complete") {
         scanning = false;
+        paused = false;
         progress = null;
         preview = null;
         summary = e.data;
@@ -75,6 +86,7 @@
         }
       } else {
         scanning = false;
+        paused = false;
         progress = null;
         preview = null;
         errorMsg = e.data;
@@ -108,10 +120,19 @@
     navStack = [];
     progress = null;
     preview = null;
+    paused = false;
     try {
       await startScan(path);
     } catch (e) {
       errorMsg = String(e);
+    }
+  }
+
+  async function onTogglePause(): Promise<void> {
+    try {
+      paused = await togglePause();
+    } catch (e) {
+      console.error(e);
     }
   }
 
@@ -160,6 +181,9 @@
       📂 打开位置
     </button>
     <button onclick={copyCurrent} disabled={!canAct} title="复制当前目录完整路径">📋 复制路径</button>
+    <button onclick={onTogglePause} disabled={!scanning} title="暂停/继续扫描">
+      {paused ? "▶ 继续" : "⏸ 暂停"}
+    </button>
     <span class="depth-ctl" title="嵌套层级（1–8）">
       <button onclick={depthDown} disabled={depth <= 1}>−</button>
       <span class="depth-val">{depth}</span>
@@ -190,7 +214,9 @@
     <div class="scanbar">
       <div class="indeterminate"></div>
       <span class="scaninfo">
-        {#if progress}
+        {#if paused}
+          ⏸ 已暂停 · 点击「▶ 继续」恢复扫描
+        {:else if progress}
           已扫描 {progress.files.toLocaleString()} 文件 / {progress.dirs.toLocaleString()} 目录 · {fmtBytes(progress.bytes)}
           <span class="cur">{progress.current}</span>
         {:else}

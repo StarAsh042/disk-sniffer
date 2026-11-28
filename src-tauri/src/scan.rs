@@ -165,6 +165,56 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// 暂停语义：暂停态下扫描不得结束，恢复后正常完成。
+    #[test]
+    fn pause_blocks_scan_until_resumed() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        let root = std::env::temp_dir().join("disk-sniffer-pause-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for d in 0..2u32 {
+            let dir = root.join(format!("dir_{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..3000u32 {
+                std::fs::write(dir.join(format!("f_{f}.txt")), vec![0u8; 8]).unwrap();
+            }
+        }
+
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let sm = summaries.clone();
+        handle.listen("scan-complete", move |ev| {
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
+
+        let st = Arc::new(AppState::new());
+        st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
+        st.paused.store(true, Ordering::SeqCst); // 直接以暂停态启动
+
+        let h = handle.clone();
+        let st2 = st.clone();
+        let path = root.to_string_lossy().into_owned();
+        let t = std::thread::spawn(move || run_scan(h, st2, path));
+
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            st.scanning.load(Ordering::SeqCst),
+            "暂停态下扫描不应结束"
+        );
+
+        st.paused.store(false, Ordering::SeqCst);
+        t.join().unwrap();
+        assert!(!st.scanning.load(Ordering::SeqCst));
+        let s = summaries.lock().unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].files, 6000);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState>, root_path: &str) {
@@ -201,6 +251,13 @@ fn scan_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &Arc<AppState
     });
 
     for entry in walk {
+        // 暂停：等待恢复或取消（50ms 轮询），暂停期间不出帧
+        while state.paused.load(Ordering::Relaxed) {
+            if state.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         if state.cancel.load(Ordering::Relaxed) {
             cancelled.store(true, Ordering::Relaxed);
             break;

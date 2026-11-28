@@ -16,6 +16,7 @@ pub fn run() {
             commands::start_scan,
             commands::cancel_scan,
             commands::set_viewport,
+            commands::toggle_pause,
             commands::layout_tree,
             commands::node_path,
             commands::reveal_node,

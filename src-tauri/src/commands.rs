@@ -72,6 +72,17 @@ pub async fn set_viewport(
     Ok(())
 }
 
+/// 暂停/继续当前扫描，返回切换后的暂停状态。
+#[tauri::command]
+pub async fn toggle_pause(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    if !state.scanning.load(Ordering::SeqCst) {
+        return Err("没有进行中的扫描".into());
+    }
+    let next = !state.paused.load(Ordering::SeqCst);
+    state.paused.store(next, Ordering::SeqCst);
+    Ok(next)
+}
+
 #[tauri::command]
 pub async fn layout_tree(
     state: State<'_, Arc<AppState>>,

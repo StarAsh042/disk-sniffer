@@ -42,6 +42,11 @@ export function cancelScan(): Promise<void> {
   return invoke<void>("cancel_scan");
 }
 
+/** 暂停/继续当前扫描，返回切换后的暂停状态 */
+export function togglePause(): Promise<boolean> {
+  return invoke<boolean>("toggle_pause");
+}
+
 /** 同步前端内容区尺寸，实时预览帧按此尺寸布局 */
 export function setViewport(width: number, height: number): Promise<void> {
   return invoke<void>("set_viewport", { width, height });

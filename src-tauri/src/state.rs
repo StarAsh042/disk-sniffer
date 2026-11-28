@@ -74,6 +74,8 @@ pub struct AppState {
     pub viewport: Mutex<(f64, f64)>,
     /// 实时预览帧间隔（毫秒），0 表示每处理一个条目就出一帧（测试用）
     pub frame_interval_ms: std::sync::atomic::AtomicU64,
+    /// 扫描暂停标志：暂停时扫描循环等待恢复，取消仍即时生效
+    pub paused: AtomicBool,
     pub scanning: AtomicBool,
     pub cancel: AtomicBool,
 }
@@ -84,6 +86,7 @@ impl AppState {
             tree: Mutex::new(None),
             viewport: Mutex::new((1280.0, 720.0)),
             frame_interval_ms: std::sync::atomic::AtomicU64::new(FRAME_INTERVAL_MS),
+            paused: AtomicBool::new(false),
             scanning: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
         }

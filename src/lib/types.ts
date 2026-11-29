@@ -33,9 +33,10 @@ export interface ScanProgress {
   current: string;
 }
 
-/** 扫描进行中推送的实时预览帧（浅层布局） */
+/** 扫描进行中推送的实时预览帧（浅层布局，rootId = 帧对应的预览根） */
 export interface ScanFrame {
   sessionId: string;
+  rootId: number;
   frameIndex: number;
   rects: RectNode[];
   width: number;

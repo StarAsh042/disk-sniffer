@@ -82,6 +82,8 @@ pub static DEFAULT_FRAME_INTERVAL_MS: std::sync::atomic::AtomicU64 =
 /// 每个会话（标签）独立的扫描状态。
 pub struct SessionScanState {
     pub tree: Mutex<Option<Tree>>,
+    /// 实时预览根节点：扫描中前端导航时切换，帧按该子树布局
+    pub preview_root: Mutex<u32>,
     /// 实时预览视口（前端内容区尺寸），由前端在挂载与缩放时同步
     pub viewport: Mutex<(f64, f64)>,
     /// 实时预览帧间隔（毫秒），0 表示每处理一个条目就出一帧（测试用）
@@ -99,6 +101,7 @@ impl SessionScanState {
     pub fn new() -> Self {
         Self {
             tree: Mutex::new(None),
+            preview_root: Mutex::new(0),
             viewport: Mutex::new((1280.0, 720.0)),
             frame_interval_ms: std::sync::atomic::AtomicU64::new(
                 DEFAULT_FRAME_INTERVAL_MS.load(std::sync::atomic::Ordering::SeqCst),

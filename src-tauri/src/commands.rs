@@ -125,6 +125,20 @@ pub async fn set_show_flags(
     Ok(())
 }
 
+/// 设置实时预览根节点（扫描中前端导航时调用，帧按该子树布局）。
+#[tauri::command]
+pub async fn set_preview_root(
+    session: String,
+    state: State<'_, Arc<AppState>>,
+    root_id: u32,
+) -> Result<(), String> {
+    *st_of(&state, &session)
+        .preview_root
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = root_id;
+    Ok(())
+}
+
 /// 设置实时预览帧间隔（毫秒）。
 #[tauri::command]
 pub async fn set_frame_interval(
@@ -136,6 +150,17 @@ pub async fn set_frame_interval(
         .frame_interval_ms
         .store(interval_ms, Ordering::SeqCst);
     Ok(())
+}
+
+/// 打开文件夹选择对话框，返回所选路径（取消返回 None）。
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("选择要扫描的文件夹")
+        .pick_folder()
+        .await
+        .map(|h| h.path().to_string_lossy().into_owned());
+    Ok(picked)
 }
 
 #[tauri::command]

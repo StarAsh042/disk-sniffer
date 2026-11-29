@@ -42,8 +42,7 @@ export async function pickDirectory(): Promise<string | null> {
     const { mockPickDirectory } = await import("./mock");
     return mockPickDirectory();
   }
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  return open({ directory: true, multiple: false });
+  return invoke<string | null>("pick_folder");
 }
 
 export function startScan(session: string, path: string): Promise<void> {
@@ -56,6 +55,11 @@ export function cancelScan(session: string): Promise<void> {
 
 export function togglePause(session: string): Promise<boolean> {
   return invoke<boolean>("toggle_pause", { session });
+}
+
+/** 扫描中切换实时预览根（前端导航时调用，帧按该子树布局） */
+export function setPreviewRoot(session: string, rootId: number): Promise<void> {
+  return invoke<void>("set_preview_root", { session, rootId });
 }
 
 /** 同步前端内容区尺寸，实时预览帧按此尺寸布局 */

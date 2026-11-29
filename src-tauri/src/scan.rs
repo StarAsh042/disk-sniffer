@@ -28,11 +28,12 @@ fn disk_free_for(path: &Path) -> Option<u64> {
         .map(|d| d.available_space())
 }
 
-/// 实时预览帧事件（scan-frame）：扫描进行中的顶层浅布局。
+/// 实时预览帧事件（scan-frame）：扫描进行中按当前预览根布局的浅层矩形。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanFramePayload {
     pub session_id: String,
+    pub root_id: u32,
     pub frame_index: u32,
     pub rects: Vec<RectNode>,
     pub width: f64,
@@ -322,6 +323,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 预览根跟随导航：切换 preview_root 后，帧按该子树布局。
+    #[test]
+    fn preview_root_follows_navigation() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        let root = std::env::temp_dir().join("disk-sniffer-preview-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for d in 0..2u32 {
+            let dir = root.join(format!("dir_{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..300u32 {
+                std::fs::write(dir.join(format!("f_{f}.txt")), vec![0u8; 4]).unwrap();
+            }
+        }
+
+        let frames: Arc<StdMutex<Vec<ScanFramePayload>>> = Arc::new(StdMutex::new(Vec::new()));
+        let fr = frames.clone();
+        handle.listen_any("scan-frame", move |ev| {
+            if let Ok(p) = serde_json::from_str::<ScanFramePayload>(ev.payload()) {
+                fr.lock().unwrap().push(p);
+            }
+        });
+
+        let st = Arc::new(SessionScanState::new());
+        st.frame_interval_ms.store(0, Ordering::SeqCst);
+        st.scanning.store(true, Ordering::SeqCst);
+
+        let h = handle.clone();
+        let st2 = st.clone();
+        let path = root.to_string_lossy().into_owned();
+        let t = std::thread::spawn(move || run_scan(h, "test".into(), st2, path));
+
+        // 等待第一帧（预览根 = 扫描根 0）
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let last = frames.lock().unwrap().last().cloned();
+            match last {
+                Some(f) if f.root_id == 0 && !f.rects.is_empty() => break,
+                _ if std::time::Instant::now() > deadline => {
+                    panic!("5 秒内未收到预览帧")
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+
+        // 模拟导航：切换预览根到子目录 dir_0（id = 1）
+        *st.preview_root.lock().unwrap() = 1;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let last = frames.lock().unwrap().last().cloned();
+            match last {
+                Some(f) if f.root_id == 1 && !f.rects.is_empty() => break,
+                _ if std::time::Instant::now() > deadline => {
+                    panic!("切换预览根后未收到新帧")
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        let last = frames.lock().unwrap().last().unwrap().clone();
+        assert_eq!(last.rects[0].id, 1, "帧应以切换后的子树为根");
+
+        st.cancel.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        assert!(!st.scanning.load(Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 用户报障序列：扫描中点暂停 → 点取消（此时线程阻塞在暂停等待中）→
     /// 立即点扫描。取消命令会等待线程退出（≤3s），随后必须可以立即重扫。
     #[test]
@@ -481,6 +552,12 @@ fn scan_inner<R: tauri::Runtime>(
         arena[root_id as usize].children.push(id);
     }
 
+    // 预览根初始化为扫描根（前端导航时可通过 set_preview_root 切换）
+    *state
+        .preview_root
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = root_id;
+
     let mut last_emit = Instant::now();
     let mut last_dir = root_path.to_string();
     let mut frame_index: u32 = 0;
@@ -572,9 +649,14 @@ fn scan_inner<R: tauri::Runtime>(
             let (vw, vh) = *state.viewport.lock().unwrap_or_else(|e| e.into_inner());
             let show_free = state.show_free.load(Ordering::Relaxed);
             let show_unacc = state.show_unaccessible.load(Ordering::Relaxed);
+            // 预览根跟随前端导航：默认扫描根，可被 set_preview_root 切换
+            let proot = *state
+                .preview_root
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut rects = layout::layout(
                 &arena,
-                root_id,
+                proot,
                 vw,
                 vh,
                 FRAME_MAX_DEPTH,
@@ -589,6 +671,7 @@ fn scan_inner<R: tauri::Runtime>(
                 "scan-frame",
                 ScanFramePayload {
                     session_id: session_id.to_string(),
+                    root_id: proot,
                     frame_index,
                     rects,
                     width: vw,

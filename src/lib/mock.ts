@@ -195,6 +195,7 @@ interface Sim {
   tick: number;
   path: string;
   paused: boolean;
+  previewRoot: number;
 }
 const sims = new Map<string, Sim>();
 const flags = new Map<string, { free: boolean; unacc: boolean }>();
@@ -230,7 +231,7 @@ function mockTick(): void {
     // 按设置的帧间隔推送实时预览帧（过滤开关同步生效）
     const framesEvery = Math.max(1, Math.round(frameIntervalMs / 110));
     if (sim.tick % framesEvery === 0) {
-      const all = mockLayout(0, viewport.width, viewport.height, 3).filter((r) =>
+      const all = mockLayout(sim.previewRoot, viewport.width, viewport.height, 3).filter((r) =>
         r.kind === "free" ? fl.free : r.kind === "unaccessible" ? fl.unacc : true,
       );
       const count = Math.min(all.length, Math.max(6, Math.floor((all.length * sim.tick) / 14)));
@@ -240,7 +241,7 @@ function mockTick(): void {
       listeners.forEach((l) =>
         l({
           type: "frame",
-          data: { sessionId: id, frameIndex: Math.floor(sim.tick / 2), rects, width: viewport.width, height: viewport.height },
+          data: { sessionId: id, rootId: sim.previewRoot, frameIndex: Math.floor(sim.tick / 2), rects, width: viewport.width, height: viewport.height },
         }),
       );
     }
@@ -293,7 +294,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
         { mount: "D:\\", total: 4e12, free: 2.1e12 },
       ];
     case "start_scan":
-      sims.set(session, { tick: 0, path: (args.path as string) || "C:\\", paused: false });
+      sims.set(session, { tick: 0, path: (args.path as string) || "C:\\", paused: false, previewRoot: 0 });
       flags.set(session, { free: false, unacc: false });
       ensureTimer();
       return null;
@@ -310,6 +311,11 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
       if (!sim) throw new Error("没有进行中的扫描");
       sim.paused = !sim.paused;
       return sim.paused;
+    }
+    case "set_preview_root": {
+      const sim = sims.get(session);
+      if (sim) sim.previewRoot = (args.rootId as number) || 0;
+      return null;
     }
     case "set_viewport":
       viewport = {

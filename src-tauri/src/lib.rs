@@ -10,7 +10,6 @@ use state::AppState;
 pub fn run() {
     let state = Arc::new(AppState::new());
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::list_drives,
@@ -20,6 +19,8 @@ pub fn run() {
             commands::toggle_pause,
             commands::set_show_flags,
             commands::set_frame_interval,
+            commands::set_preview_root,
+            commands::pick_folder,
             commands::layout_tree,
             commands::node_path,
             commands::reveal_node,

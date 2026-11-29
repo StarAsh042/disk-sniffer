@@ -10,6 +10,7 @@
     pickDirectory,
     revealNode,
     setFrameInterval,
+    setPreviewRoot,
     setShowFlags,
     startScan,
     togglePause,
@@ -40,7 +41,7 @@
     active.navStack.length ? active.navStack[active.navStack.length - 1].id : -1,
   );
   const canAct = $derived(currentRootId >= 0 && !active.scanning);
-  const canGoBack = $derived(active.navStack.length > 1 && !active.scanning);
+  const canGoBack = $derived(active.navStack.length > 1);
 
   function newSession(): SessionState {
     return {
@@ -121,16 +122,18 @@
   }
 
   function goHome(): void {
-    if (active.navStack.length > 1 && !active.scanning) {
+    if (active.navStack.length > 1) {
       active.fwdStack = [...active.fwdStack, ...active.navStack.slice(1).reverse()];
       active.navStack = active.navStack.slice(0, 1);
+      if (active.scanning) void setPreviewRoot(active.id, currentRootId);
     }
   }
 
   function goForward(): void {
-    if (active.fwdStack.length > 0 && !active.scanning) {
+    if (active.fwdStack.length > 0) {
       active.navStack = [...active.navStack, active.fwdStack[active.fwdStack.length - 1]];
       active.fwdStack = active.fwdStack.slice(0, -1);
+      if (active.scanning) void setPreviewRoot(active.id, currentRootId);
     }
   }
 
@@ -147,19 +150,22 @@
   function drill(r: RectNode): void {
     active.fwdStack = [];
     active.navStack = [...active.navStack, { id: r.id, name: r.name }];
+    if (active.scanning) void setPreviewRoot(active.id, r.id);
   }
 
   function goUp(): void {
-    if (active.navStack.length > 1 && !active.scanning) {
+    if (active.navStack.length > 1) {
       active.fwdStack = [...active.fwdStack, active.navStack[active.navStack.length - 1]];
       active.navStack = active.navStack.slice(0, -1);
+      if (active.scanning) void setPreviewRoot(active.id, currentRootId);
     }
   }
 
   function jump(i: number): void {
-    if (i < active.navStack.length - 1 && !active.scanning) {
+    if (i < active.navStack.length - 1) {
       active.fwdStack = [...active.fwdStack, ...active.navStack.slice(i + 1).reverse()];
       active.navStack = active.navStack.slice(0, i + 1);
+      if (active.scanning) void setPreviewRoot(active.id, currentRootId);
     }
   }
 
@@ -238,7 +244,11 @@
       if (!s) return;
       if (e.type === "frame") {
         s.scanning = true;
-        if (previewEnabled) s.preview = e.data;
+        // 帧按当前视图根过滤（导航后旧根的帧忽略，直到预览根跟上）
+        const viewRoot = s.navStack.length ? s.navStack[s.navStack.length - 1].id : null;
+        if (previewEnabled && (viewRoot === null || e.data.rootId === viewRoot)) {
+          s.preview = e.data;
+        }
       } else if (e.type === "progress") {
         s.scanning = true;
         s.progress = e.data;

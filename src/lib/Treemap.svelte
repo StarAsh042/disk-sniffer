@@ -280,7 +280,6 @@
   }
 
   function onClick(ev: MouseEvent): void {
-    if (scanning) return; // 扫描中树未发布，暂不进入下一级
     if (!canvas) return;
     const b = canvas.getBoundingClientRect();
     const r = rectAt(ev.clientX - b.left, ev.clientY - b.top);
@@ -289,7 +288,6 @@
 
   function onContextMenu(ev: MouseEvent): void {
     ev.preventDefault();
-    if (scanning) return;
     onUp();
   }
 </script>

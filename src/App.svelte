@@ -33,6 +33,7 @@
   // svelte-ignore state_referenced_locally
   let activeId = $state(sessions[0].id);
   let settingsOpen = $state(false);
+  let pendingClose = $state<SessionState | null>(null);
   let previewEnabled = $state(true);
   let frameInterval = $state(200);
 
@@ -70,17 +71,28 @@
     activeId = s.id;
   }
 
-  async function closeTab(id: string): Promise<void> {
+  function requestCloseTab(id: string): void {
     const s = sessions.find((x) => x.id === id);
-    if (s?.scanning) {
+    if (!s) return;
+    pendingClose = s;
+  }
+
+  async function doCloseTab(): Promise<void> {
+    const s = pendingClose;
+    if (!s) {
+      pendingClose = null;
+      return;
+    }
+    if (s.scanning) {
       try {
         await cancelScan(s.id); // 后端等待扫描线程退出
       } catch {
         /* 忽略 */
       }
     }
-    const idx = sessions.findIndex((x) => x.id === id);
-    const rest = sessions.filter((x) => x.id !== id);
+    const idx = sessions.findIndex((x) => x.id === s.id);
+    const rest = sessions.filter((x) => x.id !== s.id);
+    pendingClose = null;
     if (rest.length === 0) {
       const fresh = newSession();
       sessions = [fresh];
@@ -88,7 +100,7 @@
       return;
     }
     sessions = rest;
-    if (activeId === id) activeId = rest[Math.min(idx, rest.length - 1)].id;
+    if (activeId === s.id) activeId = rest[Math.min(idx, rest.length - 1)].id;
   }
 
   function labelOf(p: string): string {
@@ -327,7 +339,7 @@
           {#if s.scanning}<span class="tab-dot">●</span>{/if}
           {s.label}
         </button>
-        <button class="tab-close" onclick={() => closeTab(s.id)} title="关闭标签">×</button>
+        <button class="tab-close" onclick={() => requestCloseTab(s.id)} title="关闭标签">×</button>
       </div>
     {/each}
     <button class="tab newtab" onclick={newTab} title="新建标签">＋</button>
@@ -458,6 +470,37 @@
       <span class="muted">左键单击进入下一级 · 右键单击返回上一级 · 过滤支持 *.jpg 与 >100MB</span>
     {/if}
   </footer>
+
+  {#if pendingClose}
+    <div
+      class="modal-overlay"
+      role="button"
+      tabindex="-1"
+      onclick={() => (pendingClose = null)}
+      onkeydown={(e) => e.key === "Enter" && (pendingClose = null)}
+    >
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="关闭标签"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.stopPropagation()}
+      >
+        <h2>关闭标签</h2>
+        <p>确定关闭标签「{pendingClose.label}」？</p>
+        {#if pendingClose.scanning}
+          <p class="muted">该标签正在扫描，关闭将自动取消扫描。</p>
+        {/if}
+        <div class="set-actions">
+          <span class="flex-spacer"></span>
+          <button onclick={() => (pendingClose = null)}>取消</button>
+          <button class="primary" onclick={doCloseTab}>关闭</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if settingsOpen}
     <div

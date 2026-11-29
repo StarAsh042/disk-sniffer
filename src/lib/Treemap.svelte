@@ -121,8 +121,18 @@
     void scanGen;
     void scanning;
     pathCache.clear();
+    playViewTransition();
     if (!scanning) scheduleLayout();
   });
+
+  // 进入/返回的层级过渡：短促缩放 + 淡入（尊重系统减少动态偏好）
+  function playViewTransition(): void {
+    if (!canvas) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    canvas.classList.remove("view-anim");
+    void canvas.offsetWidth;
+    canvas.classList.add("view-anim");
+  }
   // 扫描中的实时预览帧直接驱动画布；悬停/tooltip 跨帧保持（按最后鼠标位置重算）
   $effect(() => {
     const f = preview;
@@ -481,6 +491,24 @@
   }
   canvas {
     display: block;
+  }
+  canvas.view-anim {
+    animation: view-in 120ms ease-out;
+  }
+  @keyframes view-in {
+    from {
+      opacity: 0.25;
+      transform: scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    canvas.view-anim {
+      animation: none;
+    }
   }
   .scan-badge {
     position: absolute;

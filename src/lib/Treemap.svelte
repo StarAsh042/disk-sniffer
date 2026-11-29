@@ -42,6 +42,7 @@
   let rects = $state<RectNode[]>([]);
   let hover = $state<RectNode | null>(null);
   let tip = $state<{ x: number; y: number; rect: RectNode; path: string } | null>(null);
+  let lastPointer: { x: number; y: number } | null = null;
 
   const pathCache = new Map<number, string>();
   let layoutSeq = 0;
@@ -106,13 +107,28 @@
     pathCache.clear();
     if (!scanning) scheduleLayout();
   });
-  // 扫描中的实时预览帧直接驱动画布
+  // 扫描中的实时预览帧直接驱动画布；悬停/tooltip 跨帧保持（按最后鼠标位置重算）
   $effect(() => {
     const f = preview;
     if (scanning && f) {
       rects = f.rects;
-      hover = null;
-      tip = null;
+      if (lastPointer) {
+        const r = rectAt(lastPointer.x, lastPointer.y);
+        hover = r;
+        if (r) {
+          tip = {
+            x: Math.min(lastPointer.x + 14, (wrap?.clientWidth ?? 0) - 260),
+            y: Math.min(lastPointer.y + 16, (wrap?.clientHeight ?? 0) - 92),
+            rect: r,
+            path: r.provisional ? "" : pathFor(r.id),
+          };
+        } else {
+          tip = null;
+        }
+      } else {
+        hover = null;
+        tip = null;
+      }
     }
   });
   // 显示开关变化 → 重新布局（后端 layout_tree/预览帧按开关过滤）
@@ -259,6 +275,7 @@
     const b = canvas.getBoundingClientRect();
     const px = ev.clientX - b.left;
     const py = ev.clientY - b.top;
+    lastPointer = { x: px, y: py };
     const r = rectAt(px, py);
     if ((r?.id ?? null) !== (hover?.id ?? null)) hover = r;
     if (r) {
@@ -275,6 +292,7 @@
   }
 
   function onPointerLeave(): void {
+    lastPointer = null;
     hover = null;
     tip = null;
   }

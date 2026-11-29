@@ -38,6 +38,15 @@ fn disk_used_for(path: &Path) -> Option<u64> {
         .map(|d| d.total_space() - d.available_space())
 }
 
+/// 判断扫描根是否为卷根（挂载点本身）：决定是否创建可用空间伪节点。
+fn is_volume_root(path: &Path) -> bool {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let norm = path.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+    disks.iter().any(|d| {
+        d.mount_point().to_string_lossy().trim_end_matches(['\\', '/']) == norm
+    })
+}
+
 /// 实时预览帧事件（scan-frame）：扫描进行中按当前预览根布局的浅层矩形。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +57,8 @@ pub struct ScanFramePayload {
     pub rects: Vec<RectNode>,
     pub width: f64,
     pub height: f64,
+    /// 所在卷已用空间快照（ETA 估算分母）
+    pub used_bytes: u64,
 }
 
 /// 文件入树时沿父链即时累加大小（增量聚合）：
@@ -185,13 +196,13 @@ mod tests {
         assert_eq!(last.rects[0].id, s[0].root_id);
         assert!(f.iter().all(|fr| fr.rects[0].size <= s[0].total_size));
 
-        // 树已发布，且与汇总一致；可用空间伪节点存在且不计入根大小
+        // 树已发布，且与汇总一致；临时目录非卷根 → 不应有可用空间伪节点
         let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
         assert_eq!(tree.arena[tree.root as usize].size, s[0].total_size);
         assert_eq!(
             tree.arena.iter().filter(|n| n.kind == Kind::Free).count(),
-            1,
-            "应有恰好一个可用空间伪节点"
+            0,
+            "非卷根扫描不应有可用空间伪节点"
         );
 
         let _ = std::fs::remove_dir_all(&root);
@@ -549,17 +560,19 @@ fn scan_inner<R: tauri::Runtime>(
     });
     dir_index.insert(root.clone(), root_id);
 
-    // 可用空间伪节点：扫描启动时的磁盘快照，不参与大小聚合
-    if let Some(free) = disk_free_for(&root) {
-        let id = arena.len() as u32;
-        arena.push(Node {
-            name: "可用空间".into(),
-            parent: Some(root_id),
-            kind: Kind::Free,
-            size: free,
-            children: Vec::new(),
-        });
-        arena[root_id as usize].children.push(id);
+    // 可用空间伪节点：仅扫描整个卷（路径 == 挂载点）时创建，不参与大小聚合
+    if is_volume_root(&root) {
+        if let Some(free) = disk_free_for(&root) {
+            let id = arena.len() as u32;
+            arena.push(Node {
+                name: "可用空间".into(),
+                parent: Some(root_id),
+                kind: Kind::Free,
+                size: free,
+                children: Vec::new(),
+            });
+            arena[root_id as usize].children.push(id);
+        }
     }
 
     // 预览根初始化为扫描根（前端导航时可通过 set_preview_root 切换）

@@ -366,7 +366,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} oncontextmenu={(e) => e.preventDefault()} />
 
 <div class="app">
   <div class="tabbar">

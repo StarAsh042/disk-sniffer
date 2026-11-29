@@ -5,6 +5,8 @@
   import type { RectNode, ScanFrame } from "./types";
 
   type Props = {
+    /** 所属会话 id：API 调用与会话缓存按此隔离 */
+    sessionId: string;
     rootId: number;
     depth: number;
     /** 重新扫描的代号：变化时强制重新布局 */
@@ -21,8 +23,19 @@
     onDrill: (r: RectNode) => void;
     onUp: () => void;
   };
-  let { rootId, depth, scanGen, scanning, preview, showFree, showUnacc, filterText, onDrill, onUp }: Props =
-    $props();
+  let {
+    sessionId,
+    rootId,
+    depth,
+    scanGen,
+    scanning,
+    preview,
+    showFree,
+    showUnacc,
+    filterText,
+    onDrill,
+    onUp,
+  }: Props = $props();
 
   let wrap = $state<HTMLDivElement>();
   let canvas = $state<HTMLCanvasElement>();
@@ -53,7 +66,7 @@
     if (viewportTimer) clearTimeout(viewportTimer);
     viewportTimer = setTimeout(() => {
       if (!wrap) return;
-      void setViewport(wrap.clientWidth, wrap.clientHeight);
+      void setViewport(sessionId, wrap.clientWidth, wrap.clientHeight);
     }, 150);
   }
 
@@ -66,7 +79,7 @@
       return;
     }
     try {
-      const r = await layoutTree(rootId, w, h, depth);
+      const r = await layoutTree(sessionId, rootId, w, h, depth);
       if (seq === layoutSeq) {
         rects = r;
         hover = null;
@@ -83,8 +96,9 @@
     raf = requestAnimationFrame(() => void relayout());
   }
 
-  // rootId / depth / scanGen / scanning 变化 → 重新布局
+  // sessionId / rootId / depth / scanGen / scanning 变化 → 重新布局
   $effect(() => {
+    void sessionId;
     void rootId;
     void depth;
     void scanGen;
@@ -233,7 +247,7 @@
   function pathFor(id: number): string {
     const cached = pathCache.get(id);
     if (cached) return cached;
-    void nodePath(id).then((s) => {
+    void nodePath(sessionId, id).then((s) => {
       pathCache.set(id, s);
       if (tip && tip.rect.id === id) tip = { ...tip, path: s };
     });

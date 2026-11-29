@@ -1,8 +1,8 @@
 /**
  * 浏览器 Mock 实现：无 Tauri 后端时也能完整体验 UI。
- * 结构与 Rust 侧一致（arena + parent 链），布局是 squarify 的 TS 移植。
+ * 支持多会话并行（每个 sessionId 独立进度/暂停/显示开关）。
  */
-import type { DriveInfo, RectNode, ScanEvent } from "./types";
+import type { RectNode, ScanEvent } from "./types";
 
 type MockKind = "dir" | "file" | "free" | "unaccessible";
 
@@ -14,8 +14,6 @@ interface MockNode {
   children: number[];
 }
 
-const nodes: MockNode[] = [];
-
 const SUB_NAMES = [
   "data", "cache", "logs", "docs", "video", "audio", "backup", "node_modules",
   "target", "build", "assets", "models", "proj-alpha", "proj-beta", "archive", "screenshots",
@@ -24,6 +22,8 @@ const FILE_NAMES = [
   "report-2026.xlsx", "backup.zip", "model.safetensors", "movie.mp4", "setup.exe",
   "logs.txt", "photo.jpg", "crash.dmp", "data.parquet", "app.apk", "video-cut.mp4", "disk.img",
 ];
+
+const nodes: MockNode[] = [];
 
 function genChildren(parent: number, depth: number, budget: number): number {
   let sum = 0;
@@ -63,10 +63,6 @@ const unaccId = nodes.length;
 nodes.push({ name: "不可访问区域", parent: 0, kind: "unaccessible", size: 3e9, children: [] });
 nodes[0].children.push(unaccId);
 
-function totalOf(): number {
-  return nodes[0].size;
-}
-
 // ---------- squarify 的 TS 移植（与 layout.rs 保持一致） ----------
 
 interface R {
@@ -90,7 +86,13 @@ function worstRatio(row: [number, number][], newA: number, total: number, span: 
   return worst;
 }
 
-function squarify(items: [number, number][], x: number, y: number, w: number, h: number): [number, R][] {
+function squarify(
+  items: [number, number][],
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): [number, R][] {
   if (!items.length || w <= 0 || h <= 0) return [];
   const total = items.reduce((s, it) => s + it[1], 0);
   const area = w * h;
@@ -149,9 +151,15 @@ function mockLayout(rootId: number, width: number, height: number, maxDepth: num
   const out: RectNode[] = [];
   const PAD_TOP = 14;
   const PAD_SIDE = 2;
-  const recurse = (id: number, x: number, y: number, w: number, h: number, depth: number, parentSize: number) => {
+  const recurse = (
+    id: number, x: number, y: number, w: number, h: number,
+    depth: number, parentSize: number,
+  ) => {
     const n = nodes[id];
-    out.push({ id, name: n.name, size: n.size, parentSize, isDir: n.kind === "dir", kind: n.kind, depth, x, y, w, h, provisional: false });
+    out.push({
+      id, name: n.name, size: n.size, parentSize,
+      isDir: n.kind === "dir", kind: n.kind, depth, x, y, w, h, provisional: false,
+    });
     if (out.length >= 10000 || depth >= maxDepth || !n.children.length) return;
     const ix = x + PAD_SIDE, iy = y + PAD_TOP;
     const iw = w - PAD_SIDE * 2, ih = h - PAD_TOP - PAD_SIDE;
@@ -177,75 +185,94 @@ function mockPath(id: number): string {
   return ["C:", ...parts].join("\\");
 }
 
-// ---------- 事件与命令分发 ----------
+// ---------- 多会话模拟 ----------
 
 const listeners = new Set<(e: ScanEvent) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let viewport = { width: 1280, height: 720 };
-let paused = false;
 let frameIntervalMs = 200;
+interface Sim {
+  tick: number;
+  path: string;
+  paused: boolean;
+}
+const sims = new Map<string, Sim>();
+const flags = new Map<string, { free: boolean; unacc: boolean }>();
 
-function stopSim(): void {
-  if (timer) {
+function ensureTimer(): void {
+  if (!timer) timer = setInterval(mockTick, 110);
+}
+
+function stopTimerIfIdle(): void {
+  if (sims.size === 0 && timer) {
     clearInterval(timer);
     timer = null;
   }
 }
 
-function simulateScan(path: string): void {
-  stopSim();
-  paused = false;
-  let tick = 0;
-  timer = setInterval(() => {
-    if (paused) return;
-    tick++;
-    for (const l of listeners) {
+function mockTick(): void {
+  for (const [id, sim] of [...sims]) {
+    if (sim.paused) continue;
+    sim.tick++;
+    const fl = flags.get(id) ?? { free: false, unacc: false };
+    listeners.forEach((l) =>
       l({
         type: "progress",
         data: {
-          files: tick * 1730,
-          dirs: tick * 96,
-          bytes: tick * 51_000_000,
-          current: `${path}模拟\\目录${tick}`,
+          sessionId: id,
+          files: sim.tick * 1730,
+          dirs: sim.tick * 96,
+          bytes: sim.tick * 51_000_000,
+          current: `${sim.path}模拟\\目录${sim.tick}`,
         },
-      });
-    }
-    // 按设置的帧间隔推送实时预览帧：矩形按绘制顺序逐批出现，模拟块增长
+      }),
+    );
+    // 按设置的帧间隔推送实时预览帧（过滤开关同步生效）
     const framesEvery = Math.max(1, Math.round(frameIntervalMs / 110));
-    if (tick % framesEvery === 0) {
-      const all = mockLayout(0, viewport.width, viewport.height, 3);
-      const count = Math.min(all.length, Math.max(6, Math.floor((all.length * tick) / 14)));
-      const rects = all.slice(0, count).map((r) => ({ ...r, provisional: true }));
-      for (const l of listeners) {
+    if (sim.tick % framesEvery === 0) {
+      const all = mockLayout(0, viewport.width, viewport.height, 3).filter((r) =>
+        r.kind === "free" ? fl.free : r.kind === "unaccessible" ? fl.unacc : true,
+      );
+      const count = Math.min(all.length, Math.max(6, Math.floor((all.length * sim.tick) / 14)));
+      const rects = all
+        .slice(0, count)
+        .map((r) => ({ ...r, provisional: true }));
+      listeners.forEach((l) =>
         l({
           type: "frame",
-          data: { frameIndex: tick / 2, rects, width: viewport.width, height: viewport.height },
-        });
-      }
+          data: { sessionId: id, frameIndex: Math.floor(sim.tick / 2), rects, width: viewport.width, height: viewport.height },
+        }),
+      );
     }
-    if (tick >= 14) {
-      stopSim();
-      let files = 0;
+    if (sim.tick >= 14) {
       let dirs = 0;
+      let files = 0;
       for (const n of nodes) n.kind === "dir" ? dirs++ : files++;
-      for (const l of listeners) {
+      listeners.forEach((l) =>
         l({
           type: "complete",
           data: {
-            rootId: 0,
-            rootPath: path,
-            totalSize: totalOf(),
-            files,
-            dirs,
-            errors: 0,
-            skipped: 0,
-            durationMs: 1600,
-            cancelled: false,
+            sessionId: id, rootId: 0, rootPath: sim.path, totalSize: nodes[0].size,
+            files, dirs, errors: 0, skipped: 0, durationMs: 1600, cancelled: false,
           },
-        });
-      }
+        }),
+      );
+      sims.delete(id);
     }
-  }, 110);
+  }
+  stopTimerIfIdle();
+}
+
+function emitCancelled(id: string): void {
+  listeners.forEach((l) =>
+    l({
+      type: "complete",
+      data: {
+        sessionId: id, rootId: 0, rootPath: "C:\\", totalSize: 0, files: 0, dirs: 0,
+        errors: 0, skipped: 0, durationMs: 0, cancelled: true,
+      },
+    }),
+  );
 }
 
 export async function mockOnScanEvent(handler: (e: ScanEvent) => void): Promise<() => void> {
@@ -253,50 +280,54 @@ export async function mockOnScanEvent(handler: (e: ScanEvent) => void): Promise<
   return () => listeners.delete(handler);
 }
 
+export function mockPickDirectory(): string {
+  return "C:\\Users\\Example\\Documents";
+}
+
 export async function mockInvoke(cmd: string, args: Record<string, unknown>): Promise<unknown> {
+  const session = (args.session as string) ?? "mock";
   switch (cmd) {
     case "list_drives":
       return [
         { mount: "C:\\", total: 1.02e12, free: 4.3e11 },
         { mount: "D:\\", total: 4e12, free: 2.1e12 },
-      ] as DriveInfo[];
+      ];
     case "start_scan":
-      simulateScan((args.path as string) || "C:\\");
+      sims.set(session, { tick: 0, path: (args.path as string) || "C:\\", paused: false });
+      flags.set(session, { free: false, unacc: false });
+      ensureTimer();
       return null;
+    case "cancel_scan": {
+      if (sims.has(session)) {
+        sims.delete(session);
+        emitCancelled(session);
+      }
+      stopTimerIfIdle();
+      return null;
+    }
+    case "toggle_pause": {
+      const sim = sims.get(session);
+      if (!sim) throw new Error("没有进行中的扫描");
+      sim.paused = !sim.paused;
+      return sim.paused;
+    }
     case "set_viewport":
       viewport = {
         width: (args.width as number) || 1280,
         height: (args.height as number) || 720,
       };
       return null;
-    case "toggle_pause":
-      paused = !paused;
-      return paused;
+    case "set_show_flags":
+      flags.set(session, { free: !!args.free, unacc: !!args.unaccessible });
+      return null;
     case "set_frame_interval":
       frameIntervalMs = (args.intervalMs as number) || 200;
       return null;
-    case "create_window":
-      console.warn("[mock] create_window（浏览器模式不支持多窗口）");
-      return "mock-window";
-    case "cancel_scan":
-      stopSim();
-      for (const l of listeners) {
-        l({
-          type: "complete",
-          data: {
-            rootId: 0, rootPath: "C:\\", totalSize: 0, files: 0, dirs: 0,
-            errors: 0, skipped: 0, durationMs: 0, cancelled: true,
-          },
-        });
-      }
-      return null;
-    case "layout_tree":
-      return mockLayout(
-        args.rootId as number,
-        args.width as number,
-        args.height as number,
-        args.depth as number,
-      );
+    case "layout_tree": {
+      const fl = flags.get(session) ?? { free: false, unacc: false };
+      return mockLayout(0, (args.width as number) || 1280, (args.height as number) || 720, args.depth as number)
+        .filter((r) => (r.kind === "free" ? fl.free : r.kind === "unaccessible" ? fl.unacc : true));
+    }
     case "node_path":
       return mockPath(args.id as number);
     case "reveal_node":

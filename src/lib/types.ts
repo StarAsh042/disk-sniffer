@@ -1,4 +1,4 @@
-/** 与 Rust 侧 serde camelCase DTO 一一对应 */
+/** 与后端 serde DTO 一一对应；事件 payload 均携带 sessionId 供会话路由 */
 
 export interface DriveInfo {
   mount: string;
@@ -25,22 +25,25 @@ export interface RectNode {
   provisional: boolean;
 }
 
-/** 扫描进行中推送的实时预览帧（浅层布局） */
-export interface ScanFrame {
-  frameIndex: number;
-  rects: RectNode[];
-  width: number;
-  height: number;
-}
-
 export interface ScanProgress {
+  sessionId: string;
   files: number;
   dirs: number;
   bytes: number;
   current: string;
 }
 
+/** 扫描进行中推送的实时预览帧（浅层布局） */
+export interface ScanFrame {
+  sessionId: string;
+  frameIndex: number;
+  rects: RectNode[];
+  width: number;
+  height: number;
+}
+
 export interface ScanSummary {
+  sessionId: string;
   rootId: number;
   rootPath: string;
   totalSize: number;
@@ -52,8 +55,33 @@ export interface ScanSummary {
   cancelled: boolean;
 }
 
+export interface ScanError {
+  sessionId: string;
+  message: string;
+}
+
 export type ScanEvent =
   | { type: "progress"; data: ScanProgress }
   | { type: "frame"; data: ScanFrame }
   | { type: "complete"; data: ScanSummary }
-  | { type: "error"; data: string };
+  | { type: "error"; data: ScanError };
+
+/** 一个标签会话的完整前端状态 */
+export type SessionState = {
+  id: string;
+  label: string;
+  path: string;
+  navStack: { id: number; name: string }[];
+  fwdStack: { id: number; name: string }[];
+  scanning: boolean;
+  paused: boolean;
+  progress: ScanProgress | null;
+  preview: ScanFrame | null;
+  summary: ScanSummary | null;
+  errorMsg: string;
+  filterText: string;
+  depth: number;
+  showFree: boolean;
+  showUnacc: boolean;
+  scanGen: number;
+};

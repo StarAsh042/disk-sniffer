@@ -74,6 +74,62 @@ select:focus {
   flex-direction: column;
 }
 
+/* ---------- 标签条 ---------- */
+.tabbar {
+  display: flex;
+  gap: 4px;
+  align-items: flex-end;
+  padding: 6px 12px 0;
+  background: #0d1016;
+  border-bottom: 1px solid var(--border);
+}
+.tab {
+  display: flex;
+  align-items: center;
+  background: #141922;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  overflow: hidden;
+}
+.tab.active {
+  background: var(--panel);
+}
+.tab-btn {
+  background: transparent;
+  border: none;
+  padding: 5px 10px;
+  color: var(--muted);
+}
+.tab.active .tab-btn {
+  color: var(--text);
+}
+.tab.scanning .tab-btn {
+  color: var(--accent);
+}
+.tab-dot {
+  color: var(--accent);
+  margin-right: 4px;
+  font-size: 10px;
+}
+.tab-close {
+  background: transparent;
+  border: none;
+  padding: 5px 8px;
+  color: var(--muted);
+}
+.tab-close:hover {
+  color: var(--danger);
+}
+.tab.newtab {
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  padding: 5px 12px;
+  color: var(--muted);
+}
+
 /* ---------- 顶部工具栏（两行） ---------- */
 header.bar,
 .bar {

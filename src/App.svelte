@@ -3,11 +3,11 @@
   import Treemap from "./lib/Treemap.svelte";
   import {
     cancelScan,
-    createWindow,
     isTauri,
     listDrives,
     nodePath,
     onScanEvent,
+    pickDirectory,
     revealNode,
     setFrameInterval,
     setShowFlags,
@@ -15,54 +15,202 @@
     togglePause,
   } from "./lib/api";
   import { fmtBytes } from "./lib/format";
-  import type { DriveInfo, RectNode, ScanFrame, ScanProgress, ScanSummary } from "./lib/types";
+  import type {
+    DriveInfo,
+    RectNode,
+    ScanFrame,
+    ScanProgress,
+    ScanSummary,
+    SessionState,
+  } from "./lib/types";
+
+  const APP_VERSION = "0.5.0";
 
   let drives = $state<DriveInfo[]>([]);
-  let path = $state("C:\\");
-  let scanning = $state(false);
-  let paused = $state(false);
-  let showFree = $state(false);
-  let showUnacc = $state(false);
-  let filterText = $state("");
+  let sessions = $state<SessionState[]>([newSession()]);
+  // 有意捕获初始会话 id（首个标签）
+  // svelte-ignore state_referenced_locally
+  let activeId = $state(sessions[0].id);
   let settingsOpen = $state(false);
   let previewEnabled = $state(true);
   let frameInterval = $state(200);
-  const APP_VERSION = "0.3.0";
-  let progress = $state<ScanProgress | null>(null);
-  let preview = $state<ScanFrame | null>(null);
-  let summary = $state<ScanSummary | null>(null);
-  let errorMsg = $state("");
-  let navStack = $state<{ id: number; name: string }[]>([]);
-  let fwdStack = $state<{ id: number; name: string }[]>([]);
-  let depth = $state(4);
-  let scanGen = $state(0);
 
-  const currentRootId = $derived(navStack.length ? navStack[navStack.length - 1].id : -1);
-  const canAct = $derived(currentRootId >= 0 && !scanning);
-  const canGoBack = $derived(navStack.length > 1 && !scanning);
+  const active = $derived(sessions.find((s) => s.id === activeId) ?? sessions[0]);
+  const currentRootId = $derived(
+    active.navStack.length ? active.navStack[active.navStack.length - 1].id : -1,
+  );
+  const canAct = $derived(currentRootId >= 0 && !active.scanning);
+  const canGoBack = $derived(active.navStack.length > 1 && !active.scanning);
+
+  function newSession(): SessionState {
+    return {
+      id: `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      label: "新标签",
+      path: "",
+      navStack: [],
+      fwdStack: [],
+      scanning: false,
+      paused: false,
+      progress: null,
+      preview: null,
+      summary: null,
+      errorMsg: "",
+      filterText: "",
+      depth: 4,
+      showFree: false,
+      showUnacc: false,
+      scanGen: 0,
+    };
+  }
+
+  function newTab(): void {
+    const s = newSession();
+    sessions = [...sessions, s];
+    activeId = s.id;
+  }
+
+  async function closeTab(id: string): Promise<void> {
+    const s = sessions.find((x) => x.id === id);
+    if (s?.scanning) {
+      try {
+        await cancelScan(s.id); // 后端等待扫描线程退出
+      } catch {
+        /* 忽略 */
+      }
+    }
+    const idx = sessions.findIndex((x) => x.id === id);
+    const rest = sessions.filter((x) => x.id !== id);
+    if (rest.length === 0) {
+      const fresh = newSession();
+      sessions = [fresh];
+      activeId = fresh.id;
+      return;
+    }
+    sessions = rest;
+    if (activeId === id) activeId = rest[Math.min(idx, rest.length - 1)].id;
+  }
+
+  function labelOf(p: string): string {
+    const norm = p.replace(/[\\/]+$/, "");
+    const idx = Math.max(norm.lastIndexOf("\\"), norm.lastIndexOf("/"));
+    return idx >= 0 ? norm.slice(idx + 1) : norm || p;
+  }
+
+  // ---------- 会话级操作（全部作用于激活标签） ----------
+
+  async function scan(s: SessionState, target: string): Promise<void> {
+    s.errorMsg = "";
+    s.summary = null;
+    s.navStack = [];
+    s.fwdStack = [];
+    s.progress = null;
+    s.preview = null;
+    s.paused = false;
+    s.filterText = "";
+    s.path = target;
+    s.label = labelOf(target);
+    try {
+      await startScan(s.id, target);
+    } catch (e) {
+      s.errorMsg = String(e);
+    }
+  }
+
+  function stop(): void {
+    if (active.scanning) void cancelScan(active.id).catch(() => {});
+  }
 
   function goHome(): void {
-    if (navStack.length > 1 && !scanning) {
-      fwdStack = [...fwdStack, ...navStack.slice(1).reverse()];
-      navStack = navStack.slice(0, 1);
+    if (active.navStack.length > 1 && !active.scanning) {
+      active.fwdStack = [...active.fwdStack, ...active.navStack.slice(1).reverse()];
+      active.navStack = active.navStack.slice(0, 1);
     }
   }
 
   function goForward(): void {
-    if (fwdStack.length > 0 && !scanning) {
-      navStack = [...navStack, fwdStack[fwdStack.length - 1]];
-      fwdStack = fwdStack.slice(0, -1);
+    if (active.fwdStack.length > 0 && !active.scanning) {
+      active.navStack = [...active.navStack, active.fwdStack[active.fwdStack.length - 1]];
+      active.fwdStack = active.fwdStack.slice(0, -1);
     }
   }
 
   async function rescanCurrent(): Promise<void> {
-    if (currentRootId < 0 || scanning) return;
+    if (currentRootId < 0 || active.scanning) return;
     try {
-      path = await nodePath(currentRootId);
-      await scan();
+      const p = await nodePath(active.id, currentRootId);
+      await scan(active, p);
     } catch (e) {
       console.error(e);
     }
+  }
+
+  function drill(r: RectNode): void {
+    active.fwdStack = [];
+    active.navStack = [...active.navStack, { id: r.id, name: r.name }];
+  }
+
+  function goUp(): void {
+    if (active.navStack.length > 1 && !active.scanning) {
+      active.fwdStack = [...active.fwdStack, active.navStack[active.navStack.length - 1]];
+      active.navStack = active.navStack.slice(0, -1);
+    }
+  }
+
+  function jump(i: number): void {
+    if (i < active.navStack.length - 1 && !active.scanning) {
+      active.fwdStack = [...active.fwdStack, ...active.navStack.slice(i + 1).reverse()];
+      active.navStack = active.navStack.slice(0, i + 1);
+    }
+  }
+
+  function depthDown(): void {
+    active.depth = Math.max(1, active.depth - 1);
+  }
+
+  function depthUp(): void {
+    active.depth = Math.min(8, active.depth + 1);
+  }
+
+  async function onTogglePause(): Promise<void> {
+    try {
+      active.paused = await togglePause(active.id);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function toggleFree(): void {
+    active.showFree = !active.showFree;
+    void setShowFlags(active.id, active.showFree, active.showUnacc).catch(console.error);
+  }
+
+  function toggleUnacc(): void {
+    active.showUnacc = !active.showUnacc;
+    void setShowFlags(active.id, active.showFree, active.showUnacc).catch(console.error);
+  }
+
+  async function revealCurrent(): Promise<void> {
+    if (currentRootId < 0) return;
+    try {
+      await revealNode(active.id, currentRootId);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  async function copyCurrent(): Promise<void> {
+    if (currentRootId < 0) return;
+    try {
+      const p = await nodePath(active.id, currentRootId);
+      await navigator.clipboard.writeText(p);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  async function customScan(): Promise<void> {
+    const dir = await pickDirectory();
+    if (dir) await scan(active, dir);
   }
 
   function onKeydown(ev: KeyboardEvent): void {
@@ -75,38 +223,9 @@
     } else if (ev.key === "F5") {
       ev.preventDefault();
       void rescanCurrent();
-    } else if (ev.key === "f" || ev.key === "F") {
-      if (ev.ctrlKey) {
-        ev.preventDefault();
-        document.getElementById("filter-input")?.focus();
-      }
-    }
-  }
-
-  function depthDown(): void {
-    depth = Math.max(1, depth - 1);
-  }
-
-  function depthUp(): void {
-    depth = Math.min(8, depth + 1);
-  }
-
-  async function revealCurrent(): Promise<void> {
-    if (currentRootId < 0) return;
-    try {
-      await revealNode(currentRootId);
-    } catch (e) {
-      console.error(e);
-    }
-  }
-
-  async function copyCurrent(): Promise<void> {
-    if (currentRootId < 0) return;
-    try {
-      const p = await nodePath(currentRootId);
-      await navigator.clipboard.writeText(p);
-    } catch (e) {
-      console.error(e);
+    } else if ((ev.key === "f" || ev.key === "F") && ev.ctrlKey) {
+      ev.preventDefault();
+      document.getElementById("filter-input")?.focus();
     }
   }
 
@@ -115,31 +234,34 @@
     let unlisten: (() => void) | null = null;
 
     onScanEvent((e) => {
+      const s = sessions.find((x) => x.id === e.data.sessionId);
+      if (!s) return;
       if (e.type === "frame") {
-        scanning = true;
-        if (previewEnabled) preview = e.data;
+        s.scanning = true;
+        if (previewEnabled) s.preview = e.data;
       } else if (e.type === "progress") {
-        scanning = true;
-        progress = e.data;
+        s.scanning = true;
+        s.progress = e.data;
       } else if (e.type === "complete") {
-        scanning = false;
-        paused = false;
-        progress = null;
-        preview = null;
-        summary = e.data;
+        s.scanning = false;
+        s.paused = false;
+        s.progress = null;
+        s.preview = null;
+        s.summary = e.data;
         if (e.data.cancelled) {
-          errorMsg = "扫描已取消";
+          s.errorMsg = "扫描已取消";
         } else {
-          errorMsg = "";
-          scanGen++;
-          navStack = [{ id: e.data.rootId, name: labelOf(e.data.rootPath) }];
+          s.errorMsg = "";
+          s.scanGen++;
+          s.label = labelOf(e.data.rootPath);
+          s.navStack = [{ id: e.data.rootId, name: s.label }];
         }
       } else {
-        scanning = false;
-        paused = false;
-        progress = null;
-        preview = null;
-        errorMsg = e.data;
+        s.scanning = false;
+        s.paused = false;
+        s.progress = null;
+        s.preview = null;
+        s.errorMsg = e.data.message;
       }
     }).then((u) => {
       if (disposed) u();
@@ -157,7 +279,7 @@
       previewEnabled = localStorage.getItem("dsniffer.preview") !== "0";
       const fi = Number(localStorage.getItem("dsniffer.frameInterval") ?? "200");
       frameInterval = [100, 200, 500].includes(fi) ? fi : 200;
-      if (isTauri && frameInterval !== 200) void setFrameInterval(frameInterval);
+      if (isTauri && frameInterval !== 200) void setFrameInterval(activeId, frameInterval);
     } catch {
       /* localStorage 不可用时使用默认值 */
     }
@@ -168,67 +290,11 @@
     };
   });
 
-  function labelOf(p: string): string {
-    const norm = p.replace(/[\\/]+$/, "");
-    const idx = Math.max(norm.lastIndexOf("\\"), norm.lastIndexOf("/"));
-    return idx >= 0 ? norm.slice(idx + 1) : norm || p;
-  }
-
-  async function scan(): Promise<void> {
-    errorMsg = "";
-    summary = null;
-    navStack = [];
-    fwdStack = [];
-    progress = null;
-    preview = null;
-    paused = false;
-    filterText = "";
-    try {
-      await startScan(path);
-    } catch (e) {
-      errorMsg = String(e);
-    }
-  }
-
-  async function onTogglePause(): Promise<void> {
-    try {
-      paused = await togglePause();
-    } catch (e) {
-      console.error(e);
-    }
-  }
-
-  async function toggleFree(): Promise<void> {
-    showFree = !showFree;
-    await applyShowFlags();
-  }
-
-  async function toggleUnacc(): Promise<void> {
-    showUnacc = !showUnacc;
-    await applyShowFlags();
-  }
-
-  async function applyShowFlags(): Promise<void> {
-    try {
-      await setShowFlags(showFree, showUnacc);
-    } catch (e) {
-      console.error(e);
-    }
-  }
-
-  async function openNewWindow(): Promise<void> {
-    try {
-      await createWindow();
-    } catch (e) {
-      console.error(e);
-    }
-  }
-
   async function saveSettings(): Promise<void> {
     try {
       localStorage.setItem("dsniffer.preview", previewEnabled ? "1" : "0");
       localStorage.setItem("dsniffer.frameInterval", String(frameInterval));
-      if (isTauri) await setFrameInterval(frameInterval);
+      if (isTauri) await setFrameInterval(activeId, frameInterval);
     } catch (e) {
       console.error(e);
     }
@@ -239,112 +305,71 @@
     previewEnabled = true;
     frameInterval = 200;
   }
-
-  async function stop(): Promise<void> {
-    try {
-      await cancelScan();
-    } catch {
-      /* 忽略 */
-    }
-  }
-
-  function drill(r: RectNode): void {
-    fwdStack = [];
-    navStack = [...navStack, { id: r.id, name: r.name }];
-  }
-
-  function goUp(): void {
-    if (navStack.length > 1 && !scanning) {
-      fwdStack = [...fwdStack, navStack[navStack.length - 1]];
-      navStack = navStack.slice(0, -1);
-    }
-  }
-
-  function jump(i: number): void {
-    if (i < navStack.length - 1 && !scanning) {
-      fwdStack = [...fwdStack, ...navStack.slice(i + 1).reverse()];
-      navStack = navStack.slice(0, i + 1);
-    }
-  }
 </script>
 
 <svelte:window onkeydown={onKeydown} />
 
 <div class="app">
+  <div class="tabbar">
+    {#each sessions as s (s.id)}
+      <div class="tab" class:active={s.id === activeId} class:scanning={s.scanning}>
+        <button class="tab-btn" onclick={() => (activeId = s.id)} title={s.path || "空白标签"}>
+          {#if s.scanning}<span class="tab-dot">●</span>{/if}
+          {s.label}
+        </button>
+        <button class="tab-close" onclick={() => closeTab(s.id)} title="关闭标签">×</button>
+      </div>
+    {/each}
+    <button class="tab newtab" onclick={newTab} title="新建标签">＋</button>
+  </div>
 
   <header class="bar">
-    <span class="brand">🔍</span>
     <button onclick={goUp} disabled={!canGoBack} title="后退 (Backspace)">←</button>
-    <button onclick={goForward} disabled={fwdStack.length === 0 || scanning} title="前进">→</button>
-    <button onclick={goUp} disabled={!canGoBack} title="返回上一级（右键画布同效）">
-      ⬆ 上一级
+    <button onclick={goForward} disabled={active.fwdStack.length === 0 || active.scanning} title="前进">→</button>
+    <button onclick={goUp} disabled={!canGoBack} title="返回上一级（右键画布同效）">⬆</button>
+    <button onclick={goHome} disabled={!canGoBack} title="回到扫描根">🏠</button>
+    <button onclick={onTogglePause} disabled={!active.scanning} title="暂停/继续扫描">
+      {active.paused ? "▶" : "⏸"}
     </button>
-    <button onclick={goHome} disabled={navStack.length <= 1} title="回到扫描根">🏠 根目录</button>
-    <input
-      class="path"
-      bind:value={path}
-      placeholder="输入要分析的磁盘或目录，如 C:\\"
-      spellcheck="false"
-      onkeydown={(e) => e.key === "Enter" && scan()}
-    />
-    <button class="primary" onclick={scanning ? stop : scan}>
-      {scanning ? "⏹ 取消" : "🔄 扫描"}
+    <button
+      class="primary"
+      onclick={active.scanning ? stop : rescanCurrent}
+      disabled={!active.scanning && !canAct}
+      title={active.scanning ? "取消当前扫描" : "重新扫描当前目录 (F5)"}
+    >
+      {active.scanning ? "⏹ 取消" : "🔄 重新扫描"}
     </button>
-  </header>
-
-  <div class="bar">
     <input
       id="filter-input"
       class="filter"
-      bind:value={filterText}
+      value={active.filterText}
+      oninput={(e) => (active.filterText = e.currentTarget.value)}
       placeholder="过滤：*.jpg、>100MB（逗号分隔）"
       spellcheck="false"
     />
-    <button onclick={revealCurrent} disabled={!canAct} title="在资源管理器中打开当前目录">
-      📂 打开位置
-    </button>
-    <button onclick={copyCurrent} disabled={!canAct} title="复制当前目录完整路径">📋 复制路径</button>
-    <button onclick={onTogglePause} disabled={!scanning} title="暂停/继续扫描">
-      {paused ? "▶ 继续" : "⏸ 暂停"}
-    </button>
-    <button onclick={openNewWindow} title="打开新窗口（独立扫描）">🪟 新建窗口</button>
-    <button
-      class="toggle"
-      class:on={showFree}
-      onclick={toggleFree}
-      disabled={!canAct}
-      title="显示磁盘可用空间（扫描时快照，不计入目录总量）"
-    >
-      可用空间
-    </button>
-    <button
-      class="toggle"
-      class:on={showUnacc}
-      onclick={toggleUnacc}
-      disabled={!canAct}
-      title="显示不可访问区域（大小未知）"
-    >
-      不可访问空间
-    </button>
+    <button onclick={revealCurrent} disabled={!canAct} title="在资源管理器中打开当前目录">📂</button>
+    <button onclick={copyCurrent} disabled={!canAct} title="复制当前目录路径">📋</button>
+    <button class="toggle" class:on={active.showFree} onclick={toggleFree} title="显示可用空间（扫描时快照，不计入目录总量）">可用</button>
+    <button class="toggle" class:on={active.showUnacc} onclick={toggleUnacc} title="显示不可访问区域（大小未知）">不可访问</button>
     <span class="depth-ctl" title="嵌套层级（1–8）">
-      <button onclick={depthDown} disabled={depth <= 1}>−</button>
-      <span class="depth-val">{depth}</span>
-      <button onclick={depthUp} disabled={depth >= 8}>+</button>
+      <button onclick={depthDown} disabled={active.depth <= 1}>−</button>
+      <span class="depth-val">{active.depth}</span>
+      <button onclick={depthUp} disabled={active.depth >= 8}>+</button>
     </span>
-    <button onclick={() => (settingsOpen = true)} title="设置">⚙ 设置</button>
-  </div>
+    <button onclick={() => (settingsOpen = true)} title="设置">⚙</button>
+  </header>
 
   <nav class="crumbs">
-    {#if navStack.length === 0}
-      {#if scanning}
-        <span class="muted">正在扫描 {path} …</span>
+    {#if active.navStack.length === 0}
+      {#if active.scanning}
+        <span class="muted">正在扫描 {active.path} …</span>
       {:else}
         <span class="muted">未加载任何扫描结果</span>
       {/if}
     {:else}
-      {#each navStack as crumb, i (crumb.id)}
+      {#each active.navStack as crumb, i (crumb.id)}
         {#if i > 0}<span class="sep">›</span>{/if}
-        {#if i === navStack.length - 1}
+        {#if i === active.navStack.length - 1}
           <span class="crumb current">{crumb.name}</span>
         {:else}
           <button class="crumb" onclick={() => jump(i)}>{crumb.name}</button>
@@ -353,15 +378,15 @@
     {/if}
   </nav>
 
-  {#if scanning}
+  {#if active.scanning}
     <div class="scanbar">
       <div class="indeterminate"></div>
       <span class="scaninfo">
-        {#if paused}
+        {#if active.paused}
           ⏸ 已暂停 · 点击「▶ 继续」恢复扫描
-        {:else if progress}
-          已扫描 {progress.files.toLocaleString()} 文件 / {progress.dirs.toLocaleString()} 目录 · {fmtBytes(progress.bytes)}
-          <span class="cur">{progress.current}</span>
+        {:else if active.progress}
+          已扫描 {active.progress.files.toLocaleString()} 文件 / {active.progress.dirs.toLocaleString()} 目录 · {fmtBytes(active.progress.bytes)}
+          <span class="cur">{active.progress.current}</span>
         {:else}
           准备扫描…
         {/if}
@@ -369,35 +394,40 @@
     </div>
   {/if}
 
-  {#if errorMsg && !scanning}
-    <div class="error">{errorMsg}</div>
+  {#if active.errorMsg && !active.scanning}
+    <div class="error">{active.errorMsg}</div>
   {/if}
 
   <main>
-    {#if currentRootId >= 0 || scanning}
+    {#if currentRootId >= 0 || active.scanning}
       <Treemap
+        sessionId={active.id}
         rootId={currentRootId}
-        depth={depth}
-        scanGen={scanGen}
-        scanning={scanning}
-        preview={preview}
-        showFree={showFree}
-        showUnacc={showUnacc}
-        filterText={filterText}
+        depth={active.depth}
+        scanGen={active.scanGen}
+        scanning={active.scanning}
+        preview={active.preview}
+        showFree={active.showFree}
+        showUnacc={active.showUnacc}
+        filterText={active.filterText}
         onDrill={drill}
         onUp={goUp}
       />
     {:else}
       <div class="welcome">
         <h1>🔍 Disk Sniffer</h1>
-        <p class="muted">输入路径或选择磁盘，点击「扫描」开始分析空间占用。</p>
+        <p class="muted">选择磁盘或自定义目录，开始分析空间占用。</p>
         <div class="drives">
           {#each drives as d (d.mount)}
-            <button onclick={() => { path = d.mount; scan(); }}>
+            <button onclick={() => scan(active, d.mount)}>
               <b>{d.mount}</b>
               <span>共 {fmtBytes(d.total)} · 可用 {fmtBytes(d.free)}</span>
             </button>
           {/each}
+          <button onclick={customScan}>
+            <b>📁 自定义…</b>
+            <span>选择要扫描的文件夹</span>
+          </button>
         </div>
         {#if !isTauri}
           <p class="hint muted">当前为浏览器 Mock 模式，数据为随机生成的演示数据。</p>
@@ -407,13 +437,13 @@
   </main>
 
   <footer>
-    {#if summary && !scanning && !summary.cancelled}
-      <span>总大小 <b>{fmtBytes(summary.totalSize)}</b></span>
-      <span>{summary.files.toLocaleString()} 文件 · {summary.dirs.toLocaleString()} 目录</span>
-      {#if summary.errors + summary.skipped > 0}
-        <span class="muted">{summary.errors + summary.skipped} 项跳过/出错</span>
+    {#if active.summary && !active.scanning && !active.summary.cancelled}
+      <span>总大小 <b>{fmtBytes(active.summary.totalSize)}</b></span>
+      <span>{active.summary.files.toLocaleString()} 文件 · {active.summary.dirs.toLocaleString()} 目录</span>
+      {#if active.summary.errors + active.summary.skipped > 0}
+        <span class="muted">{active.summary.errors + active.summary.skipped} 项跳过/出错</span>
       {/if}
-      <span class="muted">耗时 {(summary.durationMs / 1000).toFixed(1)}s</span>
+      <span class="muted">耗时 {(active.summary.durationMs / 1000).toFixed(1)}s</span>
     {:else}
       <span class="muted">左键单击进入下一级 · 右键单击返回上一级 · 过滤支持 *.jpg 与 >100MB</span>
     {/if}

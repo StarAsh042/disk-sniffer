@@ -1,6 +1,6 @@
 /**
- * 后端调用封装。在浏览器（非 Tauri）环境自动切换到 Mock 实现，
- * 方便 `npm run dev` 直接调试 UI。
+ * 后端调用封装：所有扫描相关命令按 sessionId 路由。
+ * 浏览器（非 Tauri）环境自动切换到 Mock 实现。
  */
 import type { DriveInfo, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary } from "./types";
 
@@ -25,7 +25,9 @@ export async function onScanEvent(handler: (e: ScanEvent) => void): Promise<() =
     listen<ScanProgress>("scan-progress", (e) => handler({ type: "progress", data: e.payload })),
     listen<ScanFrame>("scan-frame", (e) => handler({ type: "frame", data: e.payload })),
     listen<ScanSummary>("scan-complete", (e) => handler({ type: "complete", data: e.payload })),
-    listen<string>("scan-error", (e) => handler({ type: "error", data: e.payload })),
+    listen<{ sessionId: string; message: string }>("scan-error", (e) =>
+      handler({ type: "error", data: e.payload }),
+    ),
   ]);
   return () => unlisteners.forEach((u) => u());
 }
@@ -34,52 +36,59 @@ export function listDrives(): Promise<DriveInfo[]> {
   return invoke<DriveInfo[]>("list_drives");
 }
 
-export function startScan(path: string): Promise<void> {
-  return invoke<void>("start_scan", { path });
+/** 选择要扫描的文件夹（系统对话框）；取消返回 null */
+export async function pickDirectory(): Promise<string | null> {
+  if (!isTauri) {
+    const { mockPickDirectory } = await import("./mock");
+    return mockPickDirectory();
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  return open({ directory: true, multiple: false });
 }
 
-export function cancelScan(): Promise<void> {
-  return invoke<void>("cancel_scan");
+export function startScan(session: string, path: string): Promise<void> {
+  return invoke<void>("start_scan", { session, path });
 }
 
-/** 暂停/继续当前扫描，返回切换后的暂停状态 */
-export function togglePause(): Promise<boolean> {
-  return invoke<boolean>("toggle_pause");
+export function cancelScan(session: string): Promise<void> {
+  return invoke<void>("cancel_scan", { session });
 }
 
-/** 设置可用空间 / 不可访问空间的显示开关 */
-export function setShowFlags(free: boolean, unaccessible: boolean): Promise<void> {
-  return invoke<void>("set_show_flags", { free, unaccessible });
-}
-
-/** 设置实时预览帧间隔（毫秒） */
-export function setFrameInterval(intervalMs: number): Promise<void> {
-  return invoke<void>("set_frame_interval", { intervalMs });
-}
-
-/** 新建一个窗口（独立扫描状态） */
-export function createWindow(): Promise<string> {
-  return invoke<string>("create_window");
+export function togglePause(session: string): Promise<boolean> {
+  return invoke<boolean>("toggle_pause", { session });
 }
 
 /** 同步前端内容区尺寸，实时预览帧按此尺寸布局 */
-export function setViewport(width: number, height: number): Promise<void> {
-  return invoke<void>("set_viewport", { width, height });
+export function setViewport(session: string, width: number, height: number): Promise<void> {
+  return invoke<void>("set_viewport", { session, width, height });
+}
+
+export function setShowFlags(
+  session: string,
+  free: boolean,
+  unaccessible: boolean,
+): Promise<void> {
+  return invoke<void>("set_show_flags", { session, free, unaccessible });
+}
+
+export function setFrameInterval(session: string, intervalMs: number): Promise<void> {
+  return invoke<void>("set_frame_interval", { session, intervalMs });
 }
 
 export function layoutTree(
+  session: string,
   rootId: number,
   width: number,
   height: number,
   depth: number,
 ): Promise<RectNode[]> {
-  return invoke<RectNode[]>("layout_tree", { rootId, width, height, depth });
+  return invoke<RectNode[]>("layout_tree", { session, rootId, width, height, depth });
 }
 
-export function nodePath(id: number): Promise<string> {
-  return invoke<string>("node_path", { id });
+export function nodePath(session: string, id: number): Promise<string> {
+  return invoke<string>("node_path", { session, id });
 }
 
-export function revealNode(id: number): Promise<void> {
-  return invoke<void>("reveal_node", { id });
+export function revealNode(session: string, id: number): Promise<void> {
+  return invoke<void>("reveal_node", { session, id });
 }

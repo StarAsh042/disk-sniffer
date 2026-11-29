@@ -101,6 +101,7 @@ pub fn run_scan<R: tauri::Runtime>(
     if let Err(p) = result {
         // scan_inner 异常退出：复位标志并通知前端（正常路径由 scan_inner 自行复位）
         state.scanning.store(false, Ordering::SeqCst);
+        state.paused.store(false, Ordering::SeqCst);
         let msg = if let Some(s) = p.downcast_ref::<&str>() {
             s.to_string()
         } else if let Some(s) = p.downcast_ref::<String>() {
@@ -249,7 +250,7 @@ mod tests {
         for d in 0..2u32 {
             let dir = root.join(format!("dir_{d}"));
             std::fs::create_dir_all(&dir).unwrap();
-            for f in 0..3000u32 {
+            for f in 0..300u32 {
                 std::fs::write(dir.join(format!("f_{f}.txt")), vec![0u8; 4]).unwrap();
             }
         }
@@ -257,15 +258,11 @@ mod tests {
         let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
         let sm = summaries.clone();
         let st = Arc::new(WindowScanState::new());
-        st.frame_interval_ms.store(0, Ordering::SeqCst);
+        st.frame_interval_ms.store(0, Ordering::SeqCst); // 每条目出一帧：首帧即「扫描进行中」信号
         st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
 
         // 记录 complete 事件到达时刻的 scanning 标志（用户报障的竞态位置）
         let flag_at_complete: Arc<StdMutex<Option<bool>>> = Arc::new(StdMutex::new(None));
-        let (frame_tx, frame_rx) = mpsc::channel::<()>();
-        handle.listen_any("scan-frame", move |_ev| {
-            let _ = frame_tx.send(());
-        });
         let fc = flag_at_complete.clone();
         let st_for_listener = st.clone();
         handle.listen_any("scan-complete", move |ev| {
@@ -275,6 +272,10 @@ mod tests {
             if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
                 sm.lock().unwrap().push(s);
             }
+        });
+        let (frame_tx, frame_rx) = mpsc::channel::<()>();
+        handle.listen_any("scan-frame", move |_ev| {
+            let _ = frame_tx.send(());
         });
 
         let (tx, rx) = mpsc::channel();
@@ -286,7 +287,7 @@ mod tests {
             tx.send(()).unwrap();
         });
 
-        // 等首帧出现，确认扫描确实在进行中
+        // 等首帧出现，确认扫描确实在进行中，立即取消（必定落在扫描中途）
         frame_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("扫描应产生实时预览帧");
@@ -300,6 +301,7 @@ mod tests {
         assert!(!st.scanning.load(Ordering::SeqCst), "scanning 应复位");
         assert_eq!(summaries.lock().unwrap().len(), 1);
         assert!(summaries.lock().unwrap()[0].cancelled);
+        assert!(summaries.lock().unwrap()[0].files < 600);
         // 关键断言：complete 事件到达时标志必须已复位（否则前端翻回扫描按钮
         // 后立即重扫会被误拒）
         assert_eq!(
@@ -308,13 +310,76 @@ mod tests {
             "complete 到达时 scanning 必须已复位"
         );
 
-        // 用户视角：取消后立即重新扫描（同一窗口状态）应成功
+        // 用户视角：取消后立即重新扫描（同一窗口状态）应成功且完整
+        st.cancel.store(false, Ordering::SeqCst);
+        st.scanning.store(true, Ordering::SeqCst);
+        run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
+        assert!(!st.scanning.load(Ordering::SeqCst));
+        assert_eq!(summaries.lock().unwrap().len(), 2);
+        assert!(!summaries.lock().unwrap()[1].cancelled);
+        assert_eq!(summaries.lock().unwrap()[1].files, 600);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 用户报障序列：扫描中点暂停 → 点取消（此时线程阻塞在暂停等待中）→
+    /// 立即点扫描。取消命令会等待线程退出（≤3s），随后必须可以立即重扫。
+    #[test]
+    fn pause_then_cancel_then_rescan_works() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        let root = std::env::temp_dir().join("disk-sniffer-pause-cancel-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for d in 0..2u32 {
+            let dir = root.join(format!("dir_{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..3000u32 {
+                std::fs::write(dir.join(format!("f_{f}.txt")), vec![0u8; 4]).unwrap();
+            }
+        }
+
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let sm = summaries.clone();
+        handle.listen_any("scan-complete", move |ev| {
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
+
+        let st = Arc::new(WindowScanState::new());
+        st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
+
+        let h = handle.clone();
+        let st2 = st.clone();
+        let path = root.to_string_lossy().into_owned();
+        let t = std::thread::spawn(move || run_scan(h, "test".into(), st2, path));
+
+        // 扫描进行中，用户点 ⏸ 暂停
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        st.paused.store(true, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        // 用户点 ⏹ 取消：cancel_scan 的逻辑 = 置位 + 轮询等待退出（≤3s）
+        st.cancel.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while st.scanning.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "取消后 3 秒内扫描线程未退出（挂起复现）"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        // 用户点 🔄 扫描：立即重扫（同一窗口状态）
         st.cancel.store(false, Ordering::SeqCst);
         st.scanning.store(true, Ordering::SeqCst);
         run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
         assert!(!st.scanning.load(Ordering::SeqCst));
         assert_eq!(summaries.lock().unwrap().len(), 2);
 
+        t.join().unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -569,9 +634,10 @@ fn scan_inner<R: tauri::Runtime>(
         }
     }
 
-    // 先复位扫描标志再发完成事件：前端收到「已取消/已完成」翻回扫描按钮时，
-    // 后端标志必然已复位，可立即重新扫描
+    // 先复位扫描/暂停标志再发完成事件：前端收到「已取消/已完成」翻回扫描按钮时，
+    // 后端标志必然已复位，可立即重新扫描（暂停标志不复位会导致下次扫描卡死）
     state.scanning.store(false, Ordering::SeqCst);
+    state.paused.store(false, Ordering::SeqCst);
 
     let summary = ScanSummary {
         label: label.to_string(),

@@ -61,6 +61,7 @@ pub async fn start_scan(
         return Err(format!("路径不存在或不是目录：{path}"));
     }
     st.cancel.store(false, Ordering::SeqCst);
+    st.paused.store(false, Ordering::SeqCst); // 新扫描永远从非暂停开始
     st.scanning.store(true, Ordering::SeqCst);
     let label = window.label().to_string();
     std::thread::spawn(move || scan::run_scan(app, label, st, path));

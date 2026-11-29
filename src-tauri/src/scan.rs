@@ -15,7 +15,7 @@ use tauri::Emitter;
 
 use crate::layout::{self, RectNode};
 use crate::state::{
-    Kind, Node, ScanProgress, ScanSummary, Tree, WindowScanState, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
+    Kind, Node, ScanProgress, ScanSummary, Tree, SessionScanState, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
 };
 
 /// 按路径前缀匹配所在卷（取最长匹配），返回可用空间快照。
@@ -32,7 +32,7 @@ fn disk_free_for(path: &Path) -> Option<u64> {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanFramePayload {
-    pub label: String,
+    pub session_id: String,
     pub frame_index: u32,
     pub rects: Vec<RectNode>,
     pub width: f64,
@@ -88,15 +88,15 @@ fn display_name(p: &Path) -> String {
 }
 
 /// 扫描入口（运行在独立线程）。泛型化运行时以便集成测试使用 mock 运行时；
-/// 事件按窗口 label 定向推送，支持多窗口并行扫描。
+/// 事件全局广播并携带 sessionId，前端各会话按标识过滤。
 pub fn run_scan<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-    label: String,
-    state: Arc<WindowScanState>,
+    session_id: String,
+    state: Arc<SessionScanState>,
     root_path: String,
 ) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scan_inner(&app, &label, &state, &root_path)
+        scan_inner(&app, &session_id, &state, &root_path)
     }));
     if let Err(p) = result {
         // scan_inner 异常退出：复位标志并通知前端（正常路径由 scan_inner 自行复位）
@@ -109,7 +109,7 @@ pub fn run_scan<R: tauri::Runtime>(
         } else {
             "unknown panic".to_string()
         };
-        let _ = app.emit_to(&label, "scan-error", format!("扫描线程异常退出：{msg}"));
+        let _ = app.emit("scan-error", format!("扫描线程异常退出：{msg}"));
     }
 }
 
@@ -153,7 +153,7 @@ mod tests {
             }
         });
 
-        let st = Arc::new(WindowScanState::new());
+        let st = Arc::new(SessionScanState::new());
         st.frame_interval_ms.store(0, Ordering::SeqCst);
         run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
 
@@ -211,7 +211,7 @@ mod tests {
             }
         });
 
-        let st = Arc::new(WindowScanState::new());
+        let st = Arc::new(SessionScanState::new());
         st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
         st.paused.store(true, Ordering::SeqCst); // 直接以暂停态启动
 
@@ -257,7 +257,7 @@ mod tests {
 
         let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
         let sm = summaries.clone();
-        let st = Arc::new(WindowScanState::new());
+        let st = Arc::new(SessionScanState::new());
         st.frame_interval_ms.store(0, Ordering::SeqCst); // 每条目出一帧：首帧即「扫描进行中」信号
         st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
 
@@ -348,7 +348,7 @@ mod tests {
             }
         });
 
-        let st = Arc::new(WindowScanState::new());
+        let st = Arc::new(SessionScanState::new());
         st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
 
         let h = handle.clone();
@@ -383,7 +383,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 多窗口隔离：两个窗口并行扫描互不串扰（事件按 label 定向）。
+    /// 多会话隔离：两个会话并行扫描互不串扰（事件携带 sessionId）。
     #[test]
     fn two_windows_scan_independently() {
 
@@ -414,8 +414,8 @@ mod tests {
             }
         });
 
-        let sa = Arc::new(WindowScanState::new());
-        let sb = Arc::new(WindowScanState::new());
+        let sa = Arc::new(SessionScanState::new());
+        let sb = Arc::new(SessionScanState::new());
         let h1 = handle.clone();
         let h2 = handle.clone();
         let pa = root_a.to_string_lossy().into_owned();
@@ -427,8 +427,8 @@ mod tests {
 
         let evs = summaries.lock().unwrap();
         assert_eq!(evs.len(), 2, "两次扫描各发出一次完成事件");
-        let a: Vec<_> = evs.iter().filter(|s| s.label == "win-a").collect();
-        let b: Vec<_> = evs.iter().filter(|s| s.label == "win-b").collect();
+        let a: Vec<_> = evs.iter().filter(|s| s.session_id == "win-a").collect();
+        let b: Vec<_> = evs.iter().filter(|s| s.session_id == "win-b").collect();
         assert_eq!(a.len(), 1, "win-a 应恰好收到一次完成事件");
         assert_eq!(b.len(), 1, "win-b 应恰好收到一次完成事件");
         assert_eq!(a[0].files, 40);
@@ -441,8 +441,8 @@ mod tests {
 
 fn scan_inner<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    label: &str,
-    state: &Arc<WindowScanState>,
+    session_id: &str,
+    state: &Arc<SessionScanState>,
     root_path: &str,
 ) {
     let started = Instant::now();
@@ -585,22 +585,20 @@ fn scan_inner<R: tauri::Runtime>(
             for r in &mut rects {
                 r.provisional = true;
             }
-            let _ = app.emit_to(
-                label,
+            let _ = app.emit(
                 "scan-frame",
                 ScanFramePayload {
-                    label: label.to_string(),
+                    session_id: session_id.to_string(),
                     frame_index,
                     rects,
                     width: vw,
                     height: vh,
                 },
             );
-            let _ = app.emit_to(
-                label,
+            let _ = app.emit(
                 "scan-progress",
                 ScanProgress {
-                    label: label.to_string(),
+                    session_id: session_id.to_string(),
                     files: files.load(Ordering::Relaxed),
                     dirs: dirs.load(Ordering::Relaxed),
                     bytes: bytes.load(Ordering::Relaxed),
@@ -640,7 +638,7 @@ fn scan_inner<R: tauri::Runtime>(
     state.paused.store(false, Ordering::SeqCst);
 
     let summary = ScanSummary {
-        label: label.to_string(),
+        session_id: session_id.to_string(),
         root_id,
         root_path: root_path.to_string(),
         total_size: arena[root_id as usize].size,
@@ -660,5 +658,5 @@ fn scan_inner<R: tauri::Runtime>(
         };
         *state.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
     }
-    let _ = app.emit_to(label, "scan-complete", summary);
+    let _ = app.emit("scan-complete", summary);
 }

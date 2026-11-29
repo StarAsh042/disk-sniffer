@@ -1,27 +1,25 @@
 //! Tauri 命令层：前端 invoke 的入口。
 //!
-//! 所有与扫描状态相关的命令都按调用方窗口的 label 路由，
-//! 支持多窗口并行扫描、互不干扰。
+//! 所有与扫描状态相关的命令都按前端传入的 sessionId 路由，
+//! 支持多标签并行扫描、互不干扰。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State, Window};
+use tauri::{AppHandle, State};
 
 use crate::layout;
 use crate::scan;
-use crate::state::{AppState, Kind, Tree, WindowScanState};
+use crate::state::{AppState, Kind, Tree, SessionScanState};
 
 /// 单次布局最多返回的矩形数量，保护前端渲染。
 const MAX_RECTS: usize = 10000;
 
-static WINDOW_SEQ: AtomicU32 = AtomicU32::new(1);
-
-/// 取调用方窗口的扫描状态。
-fn st_of(state: &State<'_, Arc<AppState>>, window: &Window) -> Arc<WindowScanState> {
-    state.inner().window(window.label())
+/// 取指定会话的扫描状态。
+fn st_of(state: &State<'_, Arc<AppState>>, session: &str) -> Arc<SessionScanState> {
+    state.inner().session(session)
 }
 
 #[derive(Serialize)]
@@ -48,11 +46,11 @@ pub async fn list_drives() -> Vec<DriveInfo> {
 #[tauri::command]
 pub async fn start_scan(
     app: AppHandle,
-    window: Window,
+    session: String,
     state: State<'_, Arc<AppState>>,
     path: String,
 ) -> Result<(), String> {
-    let st = st_of(&state, &window);
+    let st = st_of(&state, &session);
     if st.scanning.load(Ordering::SeqCst) {
         return Err("已有扫描正在进行，请先取消".into());
     }
@@ -63,17 +61,16 @@ pub async fn start_scan(
     st.cancel.store(false, Ordering::SeqCst);
     st.paused.store(false, Ordering::SeqCst); // 新扫描永远从非暂停开始
     st.scanning.store(true, Ordering::SeqCst);
-    let label = window.label().to_string();
-    std::thread::spawn(move || scan::run_scan(app, label, st, path));
+    std::thread::spawn(move || scan::run_scan(app, session, st, path));
     Ok(())
 }
 
 #[tauri::command]
 pub async fn cancel_scan(
-    window: Window,
+    session: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let st = st_of(&state, &window);
+    let st = st_of(&state, &session);
     st.cancel.store(true, Ordering::SeqCst);
     // 等待扫描线程退出（取消通常即时；上限 3 秒），
     // 保证前端翻回「扫描」按钮后可立即重新扫描
@@ -89,12 +86,12 @@ pub async fn cancel_scan(
 /// 前端在挂载与窗口缩放时同步内容区尺寸，实时预览帧按此尺寸布局。
 #[tauri::command]
 pub async fn set_viewport(
-    window: Window,
+    session: String,
     state: State<'_, Arc<AppState>>,
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    let st = st_of(&state, &window);
+    let st = st_of(&state, &session);
     *st.viewport.lock().unwrap_or_else(|e| e.into_inner()) = (width, height);
     Ok(())
 }
@@ -102,10 +99,10 @@ pub async fn set_viewport(
 /// 暂停/继续当前扫描，返回切换后的暂停状态。
 #[tauri::command]
 pub async fn toggle_pause(
-    window: Window,
+    session: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bool, String> {
-    let st = st_of(&state, &window);
+    let st = st_of(&state, &session);
     if !st.scanning.load(Ordering::SeqCst) {
         return Err("没有进行中的扫描".into());
     }
@@ -117,12 +114,12 @@ pub async fn toggle_pause(
 /// 设置可用空间 / 不可访问空间的显示开关（实时预览与布局共用）。
 #[tauri::command]
 pub async fn set_show_flags(
-    window: Window,
+    session: String,
     state: State<'_, Arc<AppState>>,
     free: bool,
     unaccessible: bool,
 ) -> Result<(), String> {
-    let st = st_of(&state, &window);
+    let st = st_of(&state, &session);
     st.show_free.store(free, Ordering::SeqCst);
     st.show_unaccessible.store(unaccessible, Ordering::SeqCst);
     Ok(())
@@ -131,42 +128,26 @@ pub async fn set_show_flags(
 /// 设置实时预览帧间隔（毫秒）。
 #[tauri::command]
 pub async fn set_frame_interval(
-    window: Window,
+    session: String,
     state: State<'_, Arc<AppState>>,
     interval_ms: u64,
 ) -> Result<(), String> {
-    st_of(&state, &window)
+    st_of(&state, &session)
         .frame_interval_ms
         .store(interval_ms, Ordering::SeqCst);
     Ok(())
 }
 
-/// 新建一个窗口（独立扫描状态，空白欢迎页）。
-#[tauri::command]
-pub async fn create_window(app: AppHandle) -> Result<String, String> {
-    let label = format!("win-{}", WINDOW_SEQ.fetch_add(1, Ordering::SeqCst));
-    tauri::WebviewWindowBuilder::new(
-        &app,
-        &label,
-        tauri::WebviewUrl::App("index.html".into()),
-    )
-    .title("Disk Sniffer — 磁盘空间分析")
-    .inner_size(1280.0, 820.0)
-    .build()
-    .map_err(|e| e.to_string())?;
-    Ok(label)
-}
-
 #[tauri::command]
 pub async fn layout_tree(
-    window: Window,
+    session: String,
     state: State<'_, Arc<AppState>>,
     root_id: u32,
     width: f64,
     height: f64,
     depth: u32,
 ) -> Result<Vec<layout::RectNode>, String> {
-    let st = st_of(&state, &window);
+    let st = st_of(&state, &session);
     let tree = current_tree(&st)?;
     if root_id as usize >= tree.arena.len() {
         return Err(format!("无效的节点 id：{root_id}"));
@@ -187,8 +168,8 @@ pub async fn layout_tree(
 }
 
 #[tauri::command]
-pub async fn node_path(window: Window, state: State<'_, Arc<AppState>>, id: u32) -> Result<String, String> {
-    let st = st_of(&state, &window);
+pub async fn node_path(session: String, state: State<'_, Arc<AppState>>, id: u32) -> Result<String, String> {
+    let st = st_of(&state, &session);
     let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
         return Err(format!("无效的节点 id：{id}"));
@@ -197,8 +178,8 @@ pub async fn node_path(window: Window, state: State<'_, Arc<AppState>>, id: u32)
 }
 
 #[tauri::command]
-pub async fn reveal_node(window: Window, state: State<'_, Arc<AppState>>, id: u32) -> Result<(), String> {
-    let st = st_of(&state, &window);
+pub async fn reveal_node(session: String, state: State<'_, Arc<AppState>>, id: u32) -> Result<(), String> {
+    let st = st_of(&state, &session);
     let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
         return Err(format!("无效的节点 id：{id}"));
@@ -209,33 +190,12 @@ pub async fn reveal_node(window: Window, state: State<'_, Arc<AppState>>, id: u3
     Ok(())
 }
 
-fn current_tree(st: &Arc<WindowScanState>) -> Result<Tree, String> {
+fn current_tree(st: &Arc<SessionScanState>) -> Result<Tree, String> {
     st.tree
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or_else(|| "还没有扫描结果，请先扫描".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// create_window 使用的构建配置在 mock 运行时下可正常建窗。
-    #[test]
-    fn window_builder_works_on_mock_runtime() {
-        let app = tauri::test::mock_app();
-        let w = tauri::WebviewWindowBuilder::new(
-            &app,
-            "test-win",
-            tauri::WebviewUrl::App("index.html".into()),
-        )
-        .title("Disk Sniffer — 磁盘空间分析")
-        .inner_size(1280.0, 820.0)
-        .build()
-        .expect("mock 运行时应能创建窗口");
-        assert_eq!(w.label(), "test-win");
-    }
 }
 
 /// 沿 parent 链重建完整路径。

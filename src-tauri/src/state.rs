@@ -75,8 +75,12 @@ mod tests {
     }
 }
 
-/// 每个窗口独立的扫描状态。
-pub struct WindowScanState {
+/// 全局默认帧间隔：新会话继承该值（设置保存时同步更新）。
+pub static DEFAULT_FRAME_INTERVAL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(FRAME_INTERVAL_MS);
+
+/// 每个会话（标签）独立的扫描状态。
+pub struct SessionScanState {
     pub tree: Mutex<Option<Tree>>,
     /// 实时预览视口（前端内容区尺寸），由前端在挂载与缩放时同步
     pub viewport: Mutex<(f64, f64)>,
@@ -91,12 +95,14 @@ pub struct WindowScanState {
     pub cancel: AtomicBool,
 }
 
-impl WindowScanState {
+impl SessionScanState {
     pub fn new() -> Self {
         Self {
             tree: Mutex::new(None),
             viewport: Mutex::new((1280.0, 720.0)),
-            frame_interval_ms: std::sync::atomic::AtomicU64::new(FRAME_INTERVAL_MS),
+            frame_interval_ms: std::sync::atomic::AtomicU64::new(
+                DEFAULT_FRAME_INTERVAL_MS.load(std::sync::atomic::Ordering::SeqCst),
+            ),
             show_free: AtomicBool::new(false),
             show_unaccessible: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -106,25 +112,25 @@ impl WindowScanState {
     }
 }
 
-/// 全局应用状态：按窗口 label 管理各窗口的扫描状态。
+/// 全局应用状态：按会话 id 管理各标签的扫描状态。
 pub struct AppState {
-    pub windows: Mutex<HashMap<String, Arc<WindowScanState>>>,
+    pub sessions: Mutex<HashMap<String, Arc<SessionScanState>>>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
-            windows: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
         }
     }
 
-    /// 取（或创建）指定窗口的扫描状态。
-    pub fn window(&self, label: &str) -> Arc<WindowScanState> {
-        self.windows
+    /// 取（或创建）指定会话的扫描状态。
+    pub fn session(&self, id: &str) -> Arc<SessionScanState> {
+        self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .entry(label.to_string())
-            .or_insert_with(|| Arc::new(WindowScanState::new()))
+            .entry(id.to_string())
+            .or_insert_with(|| Arc::new(SessionScanState::new()))
             .clone()
     }
 }
@@ -133,7 +139,7 @@ impl AppState {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanProgress {
-    pub label: String,
+    pub session_id: String,
     pub files: u64,
     pub dirs: u64,
     pub bytes: u64,
@@ -144,7 +150,7 @@ pub struct ScanProgress {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanSummary {
-    pub label: String,
+    pub session_id: String,
     pub root_id: u32,
     pub root_path: String,
     pub total_size: u64,

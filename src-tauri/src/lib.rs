@@ -19,7 +19,6 @@ pub fn run() {
             commands::toggle_pause,
             commands::set_show_flags,
             commands::set_frame_interval,
-            commands::create_window,
             commands::layout_tree,
             commands::node_path,
             commands::reveal_node,

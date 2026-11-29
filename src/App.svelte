@@ -16,6 +16,7 @@
     togglePause,
   } from "./lib/api";
   import { fmtBytes, fmtDuration } from "./lib/format";
+  import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, type Appearance } from "./lib/appearance";
   import type {
     DriveInfo,
     RectNode,
@@ -27,6 +28,14 @@
 
   const APP_VERSION = "0.5.0";
 
+  const PRESETS: { id: Appearance["palette"]; name: string }[] = [
+    { id: "deepblue", name: "深空蓝" },
+    { id: "contrast", name: "高对比" },
+    { id: "warm", name: "暖沙" },
+    { id: "coolgray", name: "冷灰" },
+    { id: "custom", name: "自定义" },
+  ];
+
   let drives = $state<DriveInfo[]>([]);
   let sessions = $state<SessionState[]>([newSession()]);
   // 有意捕获初始会话 id（首个标签）
@@ -36,6 +45,7 @@
   let pendingClose = $state<SessionState | null>(null);
   let previewEnabled = $state(true);
   let frameInterval = $state(200);
+  let appearance = $state<Appearance>(loadAppearance());
 
   const active = $derived(sessions.find((s) => s.id === activeId) ?? sessions[0]);
   const currentRootId = $derived(
@@ -340,6 +350,7 @@
     try {
       localStorage.setItem("dsniffer.preview", previewEnabled ? "1" : "0");
       localStorage.setItem("dsniffer.frameInterval", String(frameInterval));
+      saveAppearance(appearance);
       if (isTauri) await setFrameInterval(activeId, frameInterval);
     } catch (e) {
       console.error(e);
@@ -350,6 +361,8 @@
   function resetSettings(): void {
     previewEnabled = true;
     frameInterval = 200;
+    appearance = { ...DEFAULT_APPEARANCE };
+    saveAppearance(appearance);
   }
 </script>
 
@@ -475,6 +488,7 @@
         showFree={active.showFree}
         showUnacc={active.showUnacc}
         filterText={active.filterText}
+        appearance={appearance}
         onDrill={drill}
         onUp={goUp}
       />
@@ -574,6 +588,52 @@
             <option value={200}>200ms（默认）</option>
             <option value={500}>500ms（更省）</option>
           </select>
+        </div>
+        <h3>外观</h3>
+        <div class="set-row">
+          <span>颜色预设</span>
+          <div class="preset-row">
+            {#each PRESETS as p (p.id)}
+              <button
+                class="preset"
+                class:on={appearance.palette === p.id}
+                onclick={() => (appearance.palette = p.id)}
+              >
+                {p.name}
+              </button>
+            {/each}
+          </div>
+        </div>
+        {#if appearance.palette === "custom"}
+          <div class="set-row">
+            <span>基色</span>
+            <input type="range" min="0" max="360" bind:value={appearance.hue} />
+          </div>
+        {/if}
+        <div class="set-row">
+          <span>填充风格</span>
+          <select bind:value={appearance.fill}>
+            <option value="gradient">渐变</option>
+            <option value="flat">扁平纯色</option>
+            <option value="dots">网点纹理</option>
+            <option value="stripe">斜纹</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <span>圆角</span>
+          <input type="range" min="0" max="8" step="1" bind:value={appearance.radius} />
+        </div>
+        <div class="set-row">
+          <span>描边</span>
+          <input type="range" min="0" max="2" step="0.5" bind:value={appearance.stroke} />
+        </div>
+        <div class="set-row">
+          <span>字号</span>
+          <input type="range" min="9" max="14" step="1" bind:value={appearance.fontSize} />
+        </div>
+        <div class="set-row">
+          <span>间隙</span>
+          <input type="range" min="0" max="6" step="1" bind:value={appearance.pad} />
         </div>
         <div class="set-actions">
           <button onclick={resetSettings}>恢复默认</button>

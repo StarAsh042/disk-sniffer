@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { layoutTree, nodePath, setViewport } from "./api";
   import { fmtBytes, fmtPct } from "./format";
+  import { blockColor, type Appearance } from "./appearance";
   import type { RectNode, ScanFrame } from "./types";
 
   type Props = {
@@ -20,6 +21,8 @@
     showUnacc: boolean;
     /** 文本过滤：*.jpg、>100MB，逗号分隔，仅影响显示 */
     filterText: string;
+    /** 外观设置（颜色预设/基色/填充风格/圆角描边字号间隙） */
+    appearance: Appearance;
     onDrill: (r: RectNode) => void;
     onUp: () => void;
   };
@@ -33,6 +36,7 @@
     showFree,
     showUnacc,
     filterText,
+    appearance,
     onDrill,
     onUp,
   }: Props = $props();
@@ -185,16 +189,48 @@
 
   // ---------- 绘制 ----------
 
-  const HUES = [210, 186, 262, 152, 28, 328];
-
   function fillColor(r: RectNode, hot: boolean): string {
     if (r.kind === "free") return hot ? "#414d63" : "#2c3542";
     if (r.kind === "unaccessible") return hot ? "#5c3540" : "#43272e";
     const share = r.parentSize > 0 ? r.size / r.parentSize : 0;
-    const hue = HUES[r.depth % HUES.length];
-    const light = Math.round(16 + 24 * Math.sqrt(Math.min(1, share))) + (hot ? 9 : 0);
-    const sat = r.isDir ? 46 : 38;
-    return `hsl(${hue} ${sat}% ${light}%)`;
+    const c = blockColor(appearance, r.depth, share, r.isDir ? "dir" : "file");
+    const light = Math.round(c.l + (appearance.fill === "flat" ? 0 : 8 * Math.min(1, share)) + (hot ? 9 : 0));
+    return `hsl(${c.h} ${c.s}% ${light}%)`;
+  }
+
+  // 网点 / 斜纹填充图案（按外观惰性生成）
+  let dotPattern: CanvasPattern | null = null;
+  let stripePattern: CanvasPattern | null = null;
+  function patternFor(ctx: CanvasRenderingContext2D, kind: "dots" | "stripe"): CanvasPattern | null {
+    if (kind === "dots" && dotPattern) return dotPattern;
+    if (kind === "stripe" && stripePattern) return stripePattern;
+    const c = document.createElement("canvas");
+    c.width = 8;
+    c.height = 8;
+    const p = c.getContext("2d");
+    if (!p) return null;
+    p.strokeStyle = "rgba(255,255,255,0.16)";
+    p.fillStyle = "rgba(255,255,255,0.20)";
+    if (kind === "dots") {
+      p.beginPath();
+      p.arc(2, 2, 1, 0, Math.PI * 2);
+      p.fill();
+      p.beginPath();
+      p.arc(6, 6, 1, 0, Math.PI * 2);
+      p.fill();
+    } else {
+      p.lineWidth = 1.5;
+      p.beginPath();
+      p.moveTo(-2, 6);
+      p.lineTo(6, -2);
+      p.moveTo(2, 10);
+      p.lineTo(10, 2);
+      p.stroke();
+    }
+    const pat = ctx.createPattern(c, "repeat");
+    if (kind === "dots") dotPattern = pat;
+    else stripePattern = pat;
+    return pat;
   }
 
   function draw(): void {
@@ -213,38 +249,77 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.textBaseline = "top";
+    const a = appearance;
+    const pat = a.fill === "dots" || a.fill === "stripe" ? patternFor(ctx, a.fill) : null;
     for (const r of displayRects) {
       const hot = hover !== null && hover.id === r.id;
+      const px = r.x + a.pad;
+      const py = r.y + a.pad;
+      const pw = Math.max(0, r.w - 2 * a.pad);
+      const ph = Math.max(0, r.h - 2 * a.pad);
       ctx.fillStyle = fillColor(r, hot);
-      ctx.fillRect(r.x, r.y, r.w, r.h);
+      if (a.radius > 0 && pw > a.radius && ph > a.radius) {
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, ph, a.radius);
+        ctx.fill();
+      } else {
+        ctx.fillRect(px, py, pw, ph);
+      }
+      if (pat && pw > 4 && ph > 4) {
+        ctx.save();
+        ctx.fillStyle = pat;
+        if (a.radius > 0 && pw > a.radius && ph > a.radius) {
+          ctx.beginPath();
+          ctx.roundRect(px, py, pw, ph, a.radius);
+          ctx.fill();
+        } else {
+          ctx.fillRect(px, py, pw, ph);
+        }
+        ctx.restore();
+      }
       ctx.strokeStyle = hot ? "#ffb648" : "rgba(6,8,12,0.65)";
-      ctx.lineWidth = hot ? 2 : 1;
-      ctx.strokeRect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
-      drawLabel(ctx, r, hot);
+      ctx.lineWidth = hot ? 2 : a.stroke;
+      if (a.stroke > 0 || hot) {
+        if (a.radius > 0 && pw > a.radius && ph > a.radius) {
+          ctx.beginPath();
+          ctx.roundRect(px + 0.5, py + 0.5, Math.max(0, pw - 1), Math.max(0, ph - 1), a.radius);
+          ctx.stroke();
+        } else {
+          ctx.strokeRect(px + 0.5, py + 0.5, Math.max(0, pw - 1), Math.max(0, ph - 1));
+        }
+      }
+      drawLabel(ctx, r, hot, px, py, pw);
     }
   }
 
-  function drawLabel(ctx: CanvasRenderingContext2D, r: RectNode, hot: boolean): void {
-    if (r.w < 46 || r.h < 14) return;
+  function drawLabel(
+    ctx: CanvasRenderingContext2D,
+    r: RectNode,
+    hot: boolean,
+    px: number,
+    py: number,
+    pw: number,
+  ): void {
+    if (pw < 46 || r.h < 14) return;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+    ctx.rect(px + 1, py + 1, pw - 2, r.h - 2);
     ctx.clip();
-    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = `${appearance.fontSize}px 'Segoe UI', system-ui, sans-serif`;
     ctx.fillStyle = hot ? "#ffe9c4" : "rgba(235,240,250,0.92)";
-    const max = r.w - 8;
+    const max = pw - 8;
     if (ctx.measureText(r.name).width > max) {
       let t = r.name;
       while (t.length > 1 && ctx.measureText(`${t}…`).width > max) t = t.slice(0, -1);
-      ctx.fillText(`${t}…`, r.x + 4, r.y + 2);
+      ctx.fillText(`${t}…`, px + 4, py + 2);
     } else {
-      ctx.fillText(r.name, r.x + 4, r.y + 2);
+      ctx.fillText(r.name, px + 4, py + 2);
     }
     if (r.h >= 28) {
       ctx.fillStyle = "rgba(215,224,238,0.6)";
       const sizeText =
         r.kind === "unaccessible" ? "大小未知" : `${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`;
-      ctx.fillText(sizeText, r.x + 4, r.y + 15);
+      ctx.fillText(sizeText, px + 4, py + appearance.fontSize + 4);
     }
     ctx.restore();
   }

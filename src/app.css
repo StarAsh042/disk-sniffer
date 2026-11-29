@@ -206,6 +206,25 @@ header.bar,
 .set-row select {
   min-width: 160px;
 }
+.set-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.preset-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+.preset {
+  padding: 4px 10px;
+}
+.preset.on {
+  background: #1c3a63;
+  border-color: var(--accent);
+  color: #fff;
+}
 .set-actions {
   display: flex;
   gap: 8px;

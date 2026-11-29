@@ -59,6 +59,7 @@
       id: `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
       label: "新标签",
       path: "",
+      scanRootId: null,
       navStack: [],
       fwdStack: [],
       scanning: false,
@@ -128,6 +129,7 @@
   async function scan(s: SessionState, target: string): Promise<void> {
     s.errorMsg = "";
     s.summary = null;
+    s.scanRootId = null;
     s.navStack = [];
     s.fwdStack = [];
     s.progress = null;
@@ -289,6 +291,11 @@
       if (!s) return;
       if (e.type === "frame") {
         s.scanning = true;
+        // 首帧播种扫描根条目：此后右键返回/回根/面包屑语义与完成后一致
+        if (s.scanRootId == null) {
+          s.scanRootId = e.data.rootId;
+          if (s.navStack.length === 0) s.navStack = [{ id: e.data.rootId, name: s.label }];
+        }
         // 帧按当前视图根过滤（导航后旧根的帧忽略，直到预览根跟上）
         const viewRoot = s.navStack.length ? s.navStack[s.navStack.length - 1].id : null;
         if (previewEnabled && (viewRoot === null || e.data.rootId === viewRoot)) {
@@ -305,10 +312,14 @@
         s.preview = null;
         s.summary = e.data;
         if (e.data.cancelled) {
+          // 取消：回到起始页（清空视图栈）
+          s.navStack = [];
+          s.fwdStack = [];
           s.errorMsg = "扫描已取消";
         } else {
           s.errorMsg = "";
           s.scanGen++;
+          s.scanRootId = e.data.rootId;
           s.label = labelOf(e.data.rootPath);
           s.navStack = [{ id: e.data.rootId, name: s.label }];
         }

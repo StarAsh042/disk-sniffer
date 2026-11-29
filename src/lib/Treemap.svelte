@@ -76,11 +76,12 @@
   }
 
   async function relayout(): Promise<void> {
+    if (scanning) return; // 扫描中由预览帧驱动，避免与帧竞争导致卡顿
     const seq = ++layoutSeq;
     const w = wrap?.clientWidth ?? 0;
     const h = wrap?.clientHeight ?? 0;
     if (rootId < 0 || w < 20 || h < 20) {
-      if (!scanning) rects = []; // 扫描中交给预览帧驱动
+      rects = [];
       return;
     }
     try {

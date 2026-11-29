@@ -75,6 +75,8 @@ export type SessionState = {
   id: string;
   label: string;
   path: string;
+  /** 扫描根节点 id（首帧播种；取消/完成后复位） */
+  scanRootId: number | null;
   navStack: { id: number; name: string }[];
   fwdStack: { id: number; name: string }[];
   scanning: boolean;

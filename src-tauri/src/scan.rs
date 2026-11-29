@@ -28,6 +28,16 @@ fn disk_free_for(path: &Path) -> Option<u64> {
         .map(|d| d.available_space())
 }
 
+/// 同上，返回该卷已用空间（total - available），供 ETA 估算。
+fn disk_used_for(path: &Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| path.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.total_space() - d.available_space())
+}
+
 /// 实时预览帧事件（scan-frame）：扫描进行中按当前预览根布局的浅层矩形。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -558,6 +568,9 @@ fn scan_inner<R: tauri::Runtime>(
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = root_id;
 
+    // 所在卷已用空间快照：ETA 估算分母
+    let used_bytes = disk_used_for(&root).unwrap_or(0);
+
     let mut last_emit = Instant::now();
     let mut last_dir = root_path.to_string();
     let mut frame_index: u32 = 0;
@@ -676,6 +689,7 @@ fn scan_inner<R: tauri::Runtime>(
                     rects,
                     width: vw,
                     height: vh,
+                    used_bytes,
                 },
             );
             let _ = app.emit(
@@ -685,6 +699,7 @@ fn scan_inner<R: tauri::Runtime>(
                     files: files.load(Ordering::Relaxed),
                     dirs: dirs.load(Ordering::Relaxed),
                     bytes: bytes.load(Ordering::Relaxed),
+                    used_bytes,
                     current: last_dir.clone(),
                 },
             );

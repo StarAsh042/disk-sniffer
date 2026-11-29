@@ -30,6 +30,8 @@ export interface ScanProgress {
   files: number;
   dirs: number;
   bytes: number;
+  /** 所在卷已用空间快照（估算 ETA 用） */
+  usedBytes: number;
   current: string;
 }
 
@@ -41,6 +43,7 @@ export interface ScanFrame {
   rects: RectNode[];
   width: number;
   height: number;
+  usedBytes: number;
 }
 
 export interface ScanSummary {
@@ -85,4 +88,11 @@ export type SessionState = {
   showFree: boolean;
   showUnacc: boolean;
   scanGen: number;
+  /** 扫描开始时刻（ETA 估算用） */
+  scanStartedAt: number;
+  /** 平滑后的剩余秒数（null = 尚未估算） */
+  etaSeconds: number | null;
+  etaText: string;
+  /** 扫描根是否为卷根（决定可用空间开关是否可用） */
+  rootIsVolume: boolean;
 };

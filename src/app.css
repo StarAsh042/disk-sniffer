@@ -43,6 +43,19 @@ button:disabled {
   opacity: 0.45;
   cursor: default;
 }
+.ver-pill {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 12px;
+  padding: 2px 12px;
+  border-radius: 999px;
+  background: #1c3a63;
+  border: 1px solid #2c5c9e;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 button.primary {
   background: #1c3a63;
   border-color: #2c5c9e;

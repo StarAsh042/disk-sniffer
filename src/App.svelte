@@ -15,7 +15,7 @@
     startScan,
     togglePause,
   } from "./lib/api";
-  import { fmtBytes } from "./lib/format";
+  import { fmtBytes, fmtDuration } from "./lib/format";
   import type {
     DriveInfo,
     RectNode,
@@ -62,6 +62,10 @@
       showFree: false,
       showUnacc: false,
       scanGen: 0,
+      scanStartedAt: 0,
+      etaSeconds: null,
+      etaText: "估算中…",
+      rootIsVolume: false,
     };
   }
 
@@ -122,11 +126,30 @@
     s.filterText = "";
     s.path = target;
     s.label = labelOf(target);
+    s.scanStartedAt = Date.now();
+    s.etaSeconds = null;
+    s.etaText = "估算中…";
+    s.rootIsVolume = /^[a-zA-Z]:\\?$/i.test(target);
     try {
       await startScan(s.id, target);
     } catch (e) {
       s.errorMsg = String(e);
     }
+  }
+
+  /** ETA：已扫字节 / 卷已用空间 → 剩余秒数，指数平滑 */
+  function updateEta(s: SessionState): void {
+    const used = s.progress?.usedBytes ?? 0;
+    const scanned = s.progress?.bytes ?? 0;
+    const elapsed = (Date.now() - s.scanStartedAt) / 1000;
+    const f = used > 0 ? Math.min(1, scanned / used) : 0;
+    if (f < 0.02 || elapsed < 1) {
+      s.etaText = "估算中…";
+      return;
+    }
+    const raw = (elapsed * (1 - f)) / f;
+    s.etaSeconds = s.etaSeconds == null ? raw : s.etaSeconds * 0.6 + raw * 0.4;
+    s.etaText = fmtDuration(s.etaSeconds);
   }
 
   function stop(): void {
@@ -264,6 +287,7 @@
       } else if (e.type === "progress") {
         s.scanning = true;
         s.progress = e.data;
+        updateEta(s);
       } else if (e.type === "complete") {
         s.scanning = false;
         s.paused = false;
@@ -371,8 +395,24 @@
     />
     <button onclick={revealCurrent} disabled={!canAct} title="在资源管理器中打开当前目录">📂</button>
     <button onclick={copyCurrent} disabled={!canAct} title="复制当前目录路径">📋</button>
-    <button class="toggle" class:on={active.showFree} onclick={toggleFree} title="显示可用空间（扫描时快照，不计入目录总量）">可用</button>
-    <button class="toggle" class:on={active.showUnacc} onclick={toggleUnacc} title="显示不可访问区域（大小未知）">不可访问</button>
+    <button
+      class="toggle"
+      class:on={active.showFree}
+      onclick={toggleFree}
+      disabled={!canAct || !active.rootIsVolume}
+      title={active.rootIsVolume ? "显示可用空间（扫描时快照，不计入目录总量）" : "仅扫描整个卷（如 C:\\）时可用"}
+    >
+      可用空间
+    </button>
+    <button
+      class="toggle"
+      class:on={active.showUnacc}
+      onclick={toggleUnacc}
+      disabled={!canAct || !active.rootIsVolume}
+      title={active.rootIsVolume ? "显示不可访问区域（大小未知）" : "仅扫描整个卷时可用"}
+    >
+      不可访问
+    </button>
     <span class="depth-ctl" title="嵌套层级（1–8）">
       <button onclick={depthDown} disabled={active.depth <= 1}>−</button>
       <span class="depth-val">{active.depth}</span>
@@ -408,6 +448,9 @@
           ⏸ 已暂停 · 点击「▶ 继续」恢复扫描
         {:else if active.progress}
           已扫描 {active.progress.files.toLocaleString()} 文件 / {active.progress.dirs.toLocaleString()} 目录 · {fmtBytes(active.progress.bytes)}
+          {#if active.progress.usedBytes > 0}
+            · 预计剩余 <b>{active.etaText}</b>
+          {/if}
           <span class="cur">{active.progress.current}</span>
         {:else}
           准备扫描…
@@ -437,7 +480,7 @@
       />
     {:else}
       <div class="welcome">
-        <h1>🔍 Disk Sniffer</h1>
+        <h1>🔍 Disk Sniffer <span class="ver-pill">v{APP_VERSION}</span></h1>
         <p class="muted">选择磁盘或自定义目录，开始分析空间占用。</p>
         <div class="drives">
           {#each drives as d (d.mount)}

@@ -15,3 +15,10 @@ export function fmtPct(part: number, whole: number): string {
   if (!whole) return "0%";
   return `${((part / whole) * 100).toFixed(1)}%`;
 }
+
+export function fmtDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  return `${m} 分 ${s % 60} 秒`;
+}

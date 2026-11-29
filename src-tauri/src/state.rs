@@ -146,6 +146,8 @@ pub struct ScanProgress {
     pub files: u64,
     pub dirs: u64,
     pub bytes: u64,
+    /// 所在卷已用空间快照（ETA 估算分母）
+    pub used_bytes: u64,
     pub current: String,
 }
 

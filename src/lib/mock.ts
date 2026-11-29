@@ -224,6 +224,7 @@ function mockTick(): void {
           files: sim.tick * 1730,
           dirs: sim.tick * 96,
           bytes: sim.tick * 51_000_000,
+          usedBytes: 5.9e11,
           current: `${sim.path}模拟\\目录${sim.tick}`,
         },
       }),
@@ -241,7 +242,7 @@ function mockTick(): void {
       listeners.forEach((l) =>
         l({
           type: "frame",
-          data: { sessionId: id, rootId: sim.previewRoot, frameIndex: Math.floor(sim.tick / 2), rects, width: viewport.width, height: viewport.height },
+          data: { sessionId: id, rootId: sim.previewRoot, frameIndex: Math.floor(sim.tick / 2), rects, width: viewport.width, height: viewport.height, usedBytes: 5.9e11 },
         }),
       );
     }

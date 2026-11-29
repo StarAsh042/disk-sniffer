@@ -396,22 +396,22 @@
     <button onclick={revealCurrent} disabled={!canAct} title="在资源管理器中打开当前目录">📂</button>
     <button onclick={copyCurrent} disabled={!canAct} title="复制当前目录路径">📋</button>
     <button
-      class="toggle"
+      class="toggle icon"
       class:on={active.showFree}
       onclick={toggleFree}
       disabled={!canAct || !active.rootIsVolume}
       title={active.rootIsVolume ? "显示可用空间（扫描时快照，不计入目录总量）" : "仅扫描整个卷（如 C:\\）时可用"}
     >
-      可用空间
+      ◫
     </button>
     <button
-      class="toggle"
+      class="toggle icon"
       class:on={active.showUnacc}
       onclick={toggleUnacc}
       disabled={!canAct || !active.rootIsVolume}
       title={active.rootIsVolume ? "显示不可访问区域（大小未知）" : "仅扫描整个卷时可用"}
     >
-      不可访问
+      ⛔
     </button>
     <span class="depth-ctl" title="嵌套层级（1–8）">
       <button onclick={depthDown} disabled={active.depth <= 1}>−</button>

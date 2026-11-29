@@ -65,6 +65,10 @@ button.toggle.on {
   border-color: var(--accent);
   color: #fff;
 }
+button.icon {
+  padding: 4px 8px;
+  font-size: 14px;
+}
 
 input,
 select {

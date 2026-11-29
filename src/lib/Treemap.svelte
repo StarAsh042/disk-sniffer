@@ -48,6 +48,12 @@
   let tip = $state<{ x: number; y: number; rect: RectNode; path: string } | null>(null);
   let lastPointer: { x: number; y: number } | null = null;
 
+  /** 实际绘制的矩形（含补间几何与淡入透明度） */
+  type DrawRect = RectNode & { alpha: number };
+  let viewRects = $state<DrawRect[]>([]);
+  const prevGeom = new Map<number, { x: number; y: number; w: number; h: number; a: number }>();
+  let animRaf = 0;
+
   const pathCache = new Map<number, string>();
   let layoutSeq = 0;
   let raf = 0;
@@ -97,8 +103,13 @@
     }
   }
 
+  // 合并同一帧内的多次布局请求；页面不可见时 rAF 不触发，改为直接布局以保证状态一致
   function scheduleLayout(): void {
     cancelAnimationFrame(raf);
+    if (document.visibilityState === "hidden") {
+      void relayout();
+      return;
+    }
     raf = requestAnimationFrame(() => void relayout());
   }
 
@@ -142,9 +153,9 @@
     void showUnacc;
     if (!scanning) scheduleLayout();
   });
-  // 数据或悬停变化 → 重绘
+  // 绘制矩形（补间输出）或悬停变化 → 重绘
   $effect(() => {
-    void rects;
+    void viewRects;
     void hover;
     draw();
   });
@@ -186,6 +197,79 @@
     const matcher = compileFilter(filterText);
     if (!matcher) return rects;
     return rects.filter((r) => r.depth === 0 || matcher(r));
+  });
+
+  // ---------- 方块补间与淡入动画（150ms，rAF 驱动） ----------
+
+  // 上一绘制帧的几何（非响应式快照，避免 effect 反馈环）
+  const lastDrawn = new Map<number, { x: number; y: number; w: number; h: number }>();
+  let lastTarget: RectNode[] = [];
+
+  function applyFinal(target: RectNode[]): void {
+    viewRects = target.map((r) => ({ ...r, alpha: 1 }));
+    for (const r of target) lastDrawn.set(r.id, { x: r.x, y: r.y, w: r.w, h: r.h });
+  }
+
+  function startMorph(target: RectNode[]): void {
+    lastTarget = target;
+    cancelAnimationFrame(animRaf);
+    // 页面不可见时 rAF 被暂停：直接落最终态（回前台由 visibilitychange 重放）
+    if (document.visibilityState !== "visible") {
+      applyFinal(target);
+      return;
+    }
+    const t0 = performance.now();
+    const starts = new Map<number, { x: number; y: number; w: number; h: number; a: number }>();
+    for (const r of target) {
+      const p = lastDrawn.get(r.id);
+      starts.set(
+        r.id,
+        p
+          ? { x: p.x, y: p.y, w: p.w, h: p.h, a: 1 }
+          : { x: r.x + r.w * 0.2, y: r.y + r.h * 0.2, w: Math.max(0, r.w * 0.6), h: Math.max(0, r.h * 0.6), a: 0 },
+      );
+    }
+    const step = (): void => {
+      const t = Math.min(1, (performance.now() - t0) / 150);
+      const e = 1 - Math.pow(1 - t, 3);
+      const out: DrawRect[] = target.map((r) => {
+        const s = starts.get(r.id) ?? { x: r.x, y: r.y, w: r.w, h: r.h, a: 1 };
+        return {
+          ...r,
+          x: s.x + (r.x - s.x) * e,
+          y: s.y + (r.y - s.y) * e,
+          w: s.w + (r.w - s.w) * e,
+          h: s.h + (r.h - s.h) * e,
+          alpha: s.a + (1 - s.a) * e,
+        };
+      });
+      viewRects = out;
+      for (const r of out) lastDrawn.set(r.id, { x: r.x, y: r.y, w: r.w, h: r.h });
+      if (t < 1) {
+        animRaf = requestAnimationFrame(step);
+      }
+    };
+    animRaf = requestAnimationFrame(step);
+  }
+
+  // displayRects（过滤后的目标矩形）变化 → 启动补间
+  $effect(() => {
+    startMorph(displayRects);
+  });
+
+  // 回到前台时按最新目标重放补间（后台期间 rAF 暂停导致的半途动画在此收尾）
+  $effect(() => {
+    const onVis = (): void => {
+      if (document.visibilityState === "visible") {
+        startMorph(lastTarget);
+      } else {
+        // 转入后台：立即落到最终态，画布不留半途动画
+        cancelAnimationFrame(animRaf);
+        applyFinal(lastTarget);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
   });
 
   // ---------- 绘制 ----------
@@ -250,77 +334,40 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.textBaseline = "top";
-    const a = appearance;
-    const pat = a.fill === "dots" || a.fill === "stripe" ? patternFor(ctx, a.fill) : null;
-    for (const r of displayRects) {
+    for (const r of viewRects) {
       const hot = hover !== null && hover.id === r.id;
-      const px = r.x + a.pad;
-      const py = r.y + a.pad;
-      const pw = Math.max(0, r.w - 2 * a.pad);
-      const ph = Math.max(0, r.h - 2 * a.pad);
+      ctx.globalAlpha = r.alpha;
       ctx.fillStyle = fillColor(r, hot);
-      if (a.radius > 0 && pw > a.radius && ph > a.radius) {
-        ctx.beginPath();
-        ctx.roundRect(px, py, pw, ph, a.radius);
-        ctx.fill();
-      } else {
-        ctx.fillRect(px, py, pw, ph);
-      }
-      if (pat && pw > 4 && ph > 4) {
-        ctx.save();
-        ctx.fillStyle = pat;
-        if (a.radius > 0 && pw > a.radius && ph > a.radius) {
-          ctx.beginPath();
-          ctx.roundRect(px, py, pw, ph, a.radius);
-          ctx.fill();
-        } else {
-          ctx.fillRect(px, py, pw, ph);
-        }
-        ctx.restore();
-      }
+      ctx.fillRect(r.x, r.y, r.w, r.h);
       ctx.strokeStyle = hot ? "#ffb648" : "rgba(6,8,12,0.65)";
-      ctx.lineWidth = hot ? 2 : a.stroke;
-      if (a.stroke > 0 || hot) {
-        if (a.radius > 0 && pw > a.radius && ph > a.radius) {
-          ctx.beginPath();
-          ctx.roundRect(px + 0.5, py + 0.5, Math.max(0, pw - 1), Math.max(0, ph - 1), a.radius);
-          ctx.stroke();
-        } else {
-          ctx.strokeRect(px + 0.5, py + 0.5, Math.max(0, pw - 1), Math.max(0, ph - 1));
-        }
-      }
-      drawLabel(ctx, r, hot, px, py, pw);
+      ctx.lineWidth = hot ? 2 : 1;
+      ctx.strokeRect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
+      drawLabel(ctx, r, hot);
+      ctx.globalAlpha = 1;
     }
   }
 
-  function drawLabel(
-    ctx: CanvasRenderingContext2D,
-    r: RectNode,
-    hot: boolean,
-    px: number,
-    py: number,
-    pw: number,
-  ): void {
-    if (pw < 46 || r.h < 14) return;
+  function drawLabel(ctx: CanvasRenderingContext2D, r: RectNode, hot: boolean): void {
+    if (r.w < 46 || r.h < 14) return;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(px + 1, py + 1, pw - 2, r.h - 2);
+    ctx.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
     ctx.clip();
-    ctx.font = `${appearance.fontSize}px 'Segoe UI', system-ui, sans-serif`;
+    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
     ctx.fillStyle = hot ? "#ffe9c4" : "rgba(235,240,250,0.92)";
-    const max = pw - 8;
+    const max = r.w - 8;
     if (ctx.measureText(r.name).width > max) {
       let t = r.name;
       while (t.length > 1 && ctx.measureText(`${t}…`).width > max) t = t.slice(0, -1);
-      ctx.fillText(`${t}…`, px + 4, py + 2);
+      ctx.fillText(`${t}…`, r.x + 4, r.y + 2);
     } else {
-      ctx.fillText(r.name, px + 4, py + 2);
+      ctx.fillText(r.name, r.x + 4, r.y + 2);
     }
     if (r.h >= 28) {
       ctx.fillStyle = "rgba(215,224,238,0.6)";
       const sizeText =
         r.kind === "unaccessible" ? "大小未知" : `${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`;
-      ctx.fillText(sizeText, px + 4, py + appearance.fontSize + 4);
+      ctx.fillText(sizeText, r.x + 4, r.y + 15);
     }
     ctx.restore();
   }
@@ -330,7 +377,7 @@
   function rectAt(px: number, py: number): RectNode | null {
     // 数组先父后子，取最后一个命中的即是最上层（最深层）矩形
     let found: RectNode | null = null;
-    for (const r of displayRects) {
+    for (const r of viewRects) {
       if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) found = r;
     }
     return found;

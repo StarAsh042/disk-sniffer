@@ -98,8 +98,9 @@ pub fn run_scan<R: tauri::Runtime>(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         scan_inner(&app, &label, &state, &root_path)
     }));
-    state.scanning.store(false, Ordering::SeqCst);
     if let Err(p) = result {
+        // scan_inner 异常退出：复位标志并通知前端（正常路径由 scan_inner 自行复位）
+        state.scanning.store(false, Ordering::SeqCst);
         let msg = if let Some(s) = p.downcast_ref::<&str>() {
             s.to_string()
         } else if let Some(s) = p.downcast_ref::<String>() {
@@ -234,10 +235,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 取消后扫描线程应及时退出、状态复位，且可立即重新扫描（用户报障路径）。
+    #[test]
+    fn cancel_resets_scan_state_promptly() {
+        use std::sync::mpsc;
+
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        let root = std::env::temp_dir().join("disk-sniffer-cancel-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for d in 0..2u32 {
+            let dir = root.join(format!("dir_{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..3000u32 {
+                std::fs::write(dir.join(format!("f_{f}.txt")), vec![0u8; 4]).unwrap();
+            }
+        }
+
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let sm = summaries.clone();
+        let st = Arc::new(WindowScanState::new());
+        st.frame_interval_ms.store(0, Ordering::SeqCst);
+        st.scanning.store(true, Ordering::SeqCst); // 模拟 start_scan 已置位
+
+        // 记录 complete 事件到达时刻的 scanning 标志（用户报障的竞态位置）
+        let flag_at_complete: Arc<StdMutex<Option<bool>>> = Arc::new(StdMutex::new(None));
+        let (frame_tx, frame_rx) = mpsc::channel::<()>();
+        handle.listen_any("scan-frame", move |_ev| {
+            let _ = frame_tx.send(());
+        });
+        let fc = flag_at_complete.clone();
+        let st_for_listener = st.clone();
+        handle.listen_any("scan-complete", move |ev| {
+            fc.lock()
+                .unwrap()
+                .replace(st_for_listener.scanning.load(Ordering::SeqCst));
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
+
+        let (tx, rx) = mpsc::channel();
+        let h = handle.clone();
+        let st2 = st.clone();
+        let path = root.to_string_lossy().into_owned();
+        let t = std::thread::spawn(move || {
+            run_scan(h, "test".into(), st2, path);
+            tx.send(()).unwrap();
+        });
+
+        // 等首帧出现，确认扫描确实在进行中
+        frame_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("扫描应产生实时预览帧");
+        st.cancel.store(true, Ordering::SeqCst);
+
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(()) => {}
+            Err(_) => panic!("取消后扫描线程 5 秒内未退出，疑似挂起"),
+        }
+        t.join().unwrap();
+        assert!(!st.scanning.load(Ordering::SeqCst), "scanning 应复位");
+        assert_eq!(summaries.lock().unwrap().len(), 1);
+        assert!(summaries.lock().unwrap()[0].cancelled);
+        // 关键断言：complete 事件到达时标志必须已复位（否则前端翻回扫描按钮
+        // 后立即重扫会被误拒）
+        assert_eq!(
+            *flag_at_complete.lock().unwrap(),
+            Some(false),
+            "complete 到达时 scanning 必须已复位"
+        );
+
+        // 用户视角：取消后立即重新扫描（同一窗口状态）应成功
+        st.cancel.store(false, Ordering::SeqCst);
+        st.scanning.store(true, Ordering::SeqCst);
+        run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
+        assert!(!st.scanning.load(Ordering::SeqCst));
+        assert_eq!(summaries.lock().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 多窗口隔离：两个窗口并行扫描互不串扰（事件按 label 定向）。
     #[test]
     fn two_windows_scan_independently() {
-        use crate::state::WindowScanState;
 
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
@@ -485,6 +568,10 @@ fn scan_inner<R: tauri::Runtime>(
             arena[parent as usize].children.push(id);
         }
     }
+
+    // 先复位扫描标志再发完成事件：前端收到「已取消/已完成」翻回扫描按钮时，
+    // 后端标志必然已复位，可立即重新扫描
+    state.scanning.store(false, Ordering::SeqCst);
 
     let summary = ScanSummary {
         label: label.to_string(),

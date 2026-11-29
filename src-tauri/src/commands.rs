@@ -72,9 +72,16 @@ pub async fn cancel_scan(
     window: Window,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    st_of(&state, &window)
-        .cancel
-        .store(true, Ordering::SeqCst);
+    let st = st_of(&state, &window);
+    st.cancel.store(true, Ordering::SeqCst);
+    // 等待扫描线程退出（取消通常即时；上限 3 秒），
+    // 保证前端翻回「扫描」按钮后可立即重新扫描
+    for _ in 0..150 {
+        if !st.scanning.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     Ok(())
 }
 

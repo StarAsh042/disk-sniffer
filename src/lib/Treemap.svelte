@@ -492,7 +492,7 @@
   canvas {
     display: block;
   }
-  canvas.view-anim {
+  :global(.treemap-wrap canvas.view-anim) {
     animation: view-in 120ms ease-out;
   }
   @keyframes view-in {
@@ -506,7 +506,7 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    canvas.view-anim {
+    :global(.treemap-wrap canvas.view-anim) {
       animation: none;
     }
   }

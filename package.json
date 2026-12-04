@@ -2,7 +2,7 @@
   "name": "disk-sniffer",
   "private": true,
   "description": "An open-source disk space analyzer built with Tauri 2 + Svelte",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

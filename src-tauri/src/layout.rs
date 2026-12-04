@@ -35,6 +35,8 @@ pub struct RectNode {
     pub h: f64,
     /// 扫描过程中的临时数据：大小为已扫描部分的下界
     pub provisional: bool,
+    /// 待扫描目录：已发现但尚未开始扫描，大小为占位值
+    pub pending: bool,
 }
 
 struct R {
@@ -93,6 +95,7 @@ fn recurse(
         w,
         h,
         provisional: false,
+        pending: node.kind == Kind::Dir && node.pending,
     });
     if out.len() >= max_rects || depth >= max_depth || node.children.is_empty() {
         return;
@@ -123,6 +126,34 @@ fn recurse(
             (c, size)
         })
         .collect();
+    // 待扫描目录（扫描开始时预列、尚未开始扫描，大小未知）需要占位才能可见：
+    // 优先取「已开始扫描的兄弟目录」的平均大小（同为目录，最有参考价值）；
+    // 一个目录都还没开始时，把其余已知条目（含可用空间等伪节点）的总量平分给它们；
+    // 都没有则等分。
+    if kids.iter().any(|&(c, _)| arena[c as usize].pending) {
+        let (dir_sum, dir_cnt) = kids
+            .iter()
+            .filter(|&&(c, _)| {
+                let n = &arena[c as usize];
+                !n.pending && n.kind == Kind::Dir
+            })
+            .fold((0u64, 0usize), |(s, n), (_, sz)| (s + sz, n + 1));
+        let pending_cnt = kids
+            .iter()
+            .filter(|&&(c, _)| arena[c as usize].pending)
+            .count()
+            .max(1) as u64;
+        let placeholder = if dir_cnt > 0 && dir_sum > 0 {
+            dir_sum / dir_cnt as u64
+        } else {
+            (kids.iter().map(|(_, sz)| sz).sum::<u64>() / pending_cnt).max(1)
+        };
+        for k in &mut kids {
+            if arena[k.0 as usize].pending {
+                k.1 = placeholder;
+            }
+        }
+    }
     kids.sort_by(|a, b| b.1.cmp(&a.1));
     for (cid, r) in squarify(&kids, ix, iy, iw, ih) {
         recurse(
@@ -240,10 +271,10 @@ mod tests {
     use crate::state::aggregate_sizes;
 
     fn dir(name: &str, parent: Option<u32>, children: Vec<u32>) -> Node {
-        Node { name: name.into(), parent, kind: Kind::Dir, size: 0, children }
+        Node { name: name.into(), parent, kind: Kind::Dir, size: 0, children, pending: false }
     }
     fn file(name: &str, parent: u32, size: u64) -> Node {
-        Node { name: name.into(), parent: Some(parent), kind: Kind::File, size, children: vec![] }
+        Node { name: name.into(), parent: Some(parent), kind: Kind::File, size, children: vec![], pending: false }
     }
 
     #[test]
@@ -285,11 +316,11 @@ mod tests {
     #[test]
     fn free_and_unaccessible_kinds_filter() {
         let mut arena = vec![
-            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 30_000_000, children: vec![1, 2, 3] },
-            Node { name: "files".into(), parent: Some(0), kind: Kind::Dir, size: 30_000_000, children: vec![4] },
-            Node { name: "可用空间".into(), parent: Some(0), kind: Kind::Free, size: 50_000_000, children: vec![] },
-            Node { name: "不可访问".into(), parent: Some(0), kind: Kind::Unaccessible, size: 0, children: vec![] },
-            Node { name: "f".into(), parent: Some(1), kind: Kind::File, size: 30_000_000, children: vec![] },
+            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 30_000_000, children: vec![1, 2, 3], pending: false },
+            Node { name: "files".into(), parent: Some(0), kind: Kind::Dir, size: 30_000_000, children: vec![4], pending: false },
+            Node { name: "可用空间".into(), parent: Some(0), kind: Kind::Free, size: 50_000_000, children: vec![], pending: false },
+            Node { name: "不可访问".into(), parent: Some(0), kind: Kind::Unaccessible, size: 0, children: vec![], pending: false },
+            Node { name: "f".into(), parent: Some(1), kind: Kind::File, size: 30_000_000, children: vec![], pending: false },
         ];
         // 可用空间不参与聚合：根大小保持 30M（scan.rs 增量聚合语义）
 
@@ -365,6 +396,75 @@ mod tests {
     }
 
     #[test]
+    fn pending_dirs_get_placeholder_share() {
+        let pend = |name: &str| Node {
+            name: name.into(),
+            parent: Some(0),
+            kind: Kind::Dir,
+            size: 0,
+            children: vec![],
+            pending: true,
+        };
+        // 扫描刚开始：一级目录全部待扫描、大小未知 → 平分面积，且标记为待扫描
+        let arena = vec![dir("root", None, vec![1, 2, 3]), pend("a"), pend("b"), pend("c")];
+        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10_000, false, false);
+        let top: Vec<&RectNode> = rects.iter().filter(|r| r.depth == 1).collect();
+        assert_eq!(top.len(), 3);
+        assert!(top.iter().all(|r| r.pending));
+        let areas: Vec<f64> = top.iter().map(|r| r.w * r.h).collect();
+        let avg = areas.iter().sum::<f64>() / 3.0;
+        for a in &areas {
+            assert!((a - avg).abs() / avg < 0.05, "待扫描目录应平分面积: {areas:?}");
+        }
+
+        // a 已开始扫描（100MB），b 仍待扫描 → b 按「已开始的兄弟」平均值占位，与 a 等大
+        let mut arena = vec![dir("root", None, vec![1, 2]), pend("a"), pend("b")];
+        arena[1].pending = false;
+        arena[1].size = 100_000_000;
+        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10_000, false, false);
+        let a = rects.iter().find(|r| r.id == 1).unwrap();
+        let b = rects.iter().find(|r| r.id == 2).unwrap();
+        assert!(!a.pending && b.pending);
+        assert!((a.w * a.h - b.w * b.h).abs() / (a.w * a.h) < 0.05);
+
+        // 只知道文件（100MB）、两个目录待扫描：已知总量平分给待扫描目录 → 文件约占一半。
+        // （若把文件算进平均值，每个待扫描目录会被当作 100MB，文件只占三分之一；
+        //   根目录下有几个很小的文件时占位更会被拉成细条。）
+        let arena = vec![
+            dir("root", None, vec![1, 2, 3]),
+            pend("a"),
+            pend("b"),
+            file("big.bin", 0, 100_000_000),
+        ];
+        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10_000, false, false);
+        let big = rects.iter().find(|r| r.id == 3).unwrap();
+        let total: f64 = rects.iter().filter(|r| r.depth == 1).map(|r| r.w * r.h).sum();
+        let frac = big.w * big.h / total;
+        assert!((frac - 0.5).abs() < 0.05, "文件占比应接近一半: {frac}");
+
+        // 只知道可用空间、目录全部待扫描：以可用空间总量为参照平分（可用空间约占一半）
+        let mut arena = vec![
+            dir("root", None, vec![1, 2, 3]),
+            pend("a"),
+            pend("b"),
+            Node {
+                name: "可用空间".into(),
+                parent: Some(0),
+                kind: Kind::Free,
+                size: 400_000_000_000,
+                children: vec![],
+                pending: false,
+            },
+        ];
+        arena[0].size = 300_000_000_000;
+        let rects = layout(&arena, 0, 800.0, 600.0, 2, 10_000, true, false);
+        let free = rects.iter().find(|r| r.kind == Kind::Free).unwrap();
+        let total: f64 = rects.iter().filter(|r| r.depth == 1).map(|r| r.w * r.h).sum();
+        let frac = free.w * free.h / total;
+        assert!((frac - 0.5).abs() < 0.05, "可用空间占比应接近一半: {frac}");
+    }
+
+    #[test]
     fn zero_size_children_do_not_break_layout() {
         let arena = vec![
             dir("root", None, vec![1, 2, 3]),
@@ -399,6 +499,7 @@ mod tests {
             kind: Kind::Dir,
             size: 0,
             children: Vec::new(),
+                pending: false,
         });
         for i in 0..40u32 {
             let top = arena.len() as u32;
@@ -408,6 +509,7 @@ mod tests {
                 kind: Kind::Dir,
                 size: 0,
                 children: Vec::new(),
+                pending: false,
             });
             arena[0].children.push(top);
             for j in 0..25u32 {
@@ -418,6 +520,7 @@ mod tests {
                     kind: Kind::Dir,
                     size: 0,
                     children: Vec::with_capacity(1000),
+                pending: false,
                 });
                 arena[top as usize].children.push(sub);
                 for k in 0..1000u32 {
@@ -429,6 +532,7 @@ mod tests {
                         kind: Kind::File,
                         size,
                         children: Vec::new(),
+                pending: false,
                     });
                     arena[sub as usize].children.push(f);
                 }

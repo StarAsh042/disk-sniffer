@@ -33,6 +33,9 @@ pub struct Node {
     pub kind: Kind,
     pub size: u64,
     pub children: Vec<u32>,
+    /// 「待扫描」：扫描开始时预列的一级目录，尚未开始扫描、大小未知。
+    /// 布局时按占位大小显示，保证一级目录在扫描一开始就整体可见。
+    pub pending: bool,
 }
 
 /// 一次扫描得到的完整文件树。
@@ -64,10 +67,10 @@ mod tests {
     #[test]
     fn aggregate_sizes_sums_children_into_parents() {
         let mut arena = vec![
-            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 0, children: vec![1, 2] },
-            Node { name: "dir".into(), parent: Some(0), kind: Kind::Dir, size: 0, children: vec![3] },
-            Node { name: "f1".into(), parent: Some(0), kind: Kind::File, size: 100, children: vec![] },
-            Node { name: "f2".into(), parent: Some(1), kind: Kind::File, size: 50, children: vec![] },
+            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 0, children: vec![1, 2], pending: false },
+            Node { name: "dir".into(), parent: Some(0), kind: Kind::Dir, size: 0, children: vec![3], pending: false },
+            Node { name: "f1".into(), parent: Some(0), kind: Kind::File, size: 100, children: vec![], pending: false },
+            Node { name: "f2".into(), parent: Some(1), kind: Kind::File, size: 50, children: vec![], pending: false },
         ];
         aggregate_sizes(&mut arena);
         assert_eq!(arena[1].size, 50);

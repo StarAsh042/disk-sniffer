@@ -97,12 +97,156 @@ fn ensure_dir(path: &Path, arena: &mut Vec<Node>, dir_index: &mut HashMap<PathBu
         kind: Kind::Dir,
         size: 0,
         children: Vec::new(),
+        pending: false,
     });
     dir_index.insert(path.to_path_buf(), id);
     if let Some(p) = parent {
         arena[p as usize].children.push(id);
     }
     (id, true)
+}
+
+/// 扫描开始时先读取根目录这一层，让一级条目立即整体出现（不必等遍历逐个扫到）：
+/// 目录标记为「待扫描」（大小未知，布局时占位），文件直接取大小入树。
+/// 目录遍历是深度优先的——扫完第一个一级目录的整棵子树才会轮到第二个，
+/// 没有这一步，一级目录就会一个接一个地冒出来。
+/// 返回已入树的文件路径，主循环再次遇到时跳过，避免重复入树与计数。
+fn prelist_root(
+    root: &Path,
+    root_id: u32,
+    arena: &mut Vec<Node>,
+    dir_index: &mut HashMap<PathBuf, u32>,
+    files: &AtomicU64,
+    bytes: &AtomicU64,
+    errors: &AtomicU64,
+    skipped: &AtomicU64,
+) -> HashSet<PathBuf> {
+    let mut listed_files = HashSet::new();
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => {
+            errors.fetch_add(1, Ordering::Relaxed);
+            return listed_files;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => {
+                errors.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        };
+        let path = entry.path();
+        let Ok(md) = std::fs::symlink_metadata(&path) else {
+            errors.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        let ft = md.file_type();
+        if ft.is_symlink() {
+            skipped.fetch_add(1, Ordering::Relaxed);
+        } else if ft.is_dir() {
+            let (id, _) = ensure_dir(&path, arena, dir_index);
+            arena[id as usize].pending = true;
+        } else if ft.is_file() {
+            // Windows 上目录项自带文件大小，无需再 stat 一次
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let id = arena.len() as u32;
+            arena.push(Node {
+                name: display_name(&path),
+                parent: Some(root_id),
+                kind: Kind::File,
+                size,
+                children: Vec::new(),
+                pending: false,
+            });
+            arena[root_id as usize].children.push(id);
+            add_size_to_ancestors(arena, root_id, size);
+            listed_files.insert(path);
+            files.fetch_add(1, Ordering::Relaxed);
+            bytes.fetch_add(size, Ordering::Relaxed);
+        }
+    }
+    listed_files
+}
+
+/// 读目录时有个别条目读失败的父目录：在其下补「不可访问」伪叶节点（大小未知）。
+/// 扫描结束时调用。
+fn flush_unaccessible(
+    arena: &mut Vec<Node>,
+    dir_index: &mut HashMap<PathBuf, u32>,
+    failed_dirs: &StdMutex<HashSet<PathBuf>>,
+) {
+    let dirs: Vec<PathBuf> = std::mem::take(&mut *failed_dirs.lock().unwrap_or_else(|e| e.into_inner()))
+        .into_iter()
+        .collect();
+    for p in dirs {
+        let (parent, _) = ensure_dir(&p, arena, dir_index);
+        let id = arena.len() as u32;
+        arena.push(Node {
+            name: "不可访问".into(),
+            parent: Some(parent),
+            kind: Kind::Unaccessible,
+            size: 0,
+            children: Vec::new(),
+            pending: false,
+        });
+        arena[parent as usize].children.push(id);
+    }
+}
+
+/// 实时帧的发送端：帧只在扫描线程内计算（arena 由扫描线程独占），
+/// 这里集中读取视口、显示开关与预览根等共享设置。
+struct FrameSource<'a, R: tauri::Runtime> {
+    app: &'a tauri::AppHandle<R>,
+    session_id: &'a str,
+    state: &'a SessionScanState,
+    /// 所在卷已用空间快照：ETA 估算分母
+    used_bytes: u64,
+}
+
+impl<R: tauri::Runtime> FrameSource<'_, R> {
+    fn emit(&self, arena: &[Node], frame_index: u32, files: u64, dirs: u64, bytes: u64, current: &str) {
+        let (vw, vh) = *self.state.viewport.lock().unwrap_or_else(|e| e.into_inner());
+        // 预览根跟随前端导航：默认扫描根，可被 set_preview_root 切换
+        let proot = *self.state.preview_root.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rects = layout::layout(
+            arena,
+            proot,
+            vw,
+            vh,
+            FRAME_MAX_DEPTH,
+            FRAME_MAX_RECTS,
+            self.state.show_free.load(Ordering::Relaxed),
+            self.state.show_unaccessible.load(Ordering::Relaxed),
+        );
+        for r in &mut rects {
+            r.provisional = true;
+        }
+        let _ = self.app.emit(
+            "scan-frame",
+            ScanFramePayload {
+                session_id: self.session_id.to_string(),
+                root_id: proot,
+                frame_index,
+                rects,
+                width: vw,
+                height: vh,
+                used_bytes: self.used_bytes,
+            },
+        );
+        let _ = self.app.emit(
+            "scan-progress",
+            ScanProgress {
+                session_id: self.session_id.to_string(),
+                files,
+                dirs,
+                bytes,
+                used_bytes: self.used_bytes,
+                current: current.to_string(),
+            },
+        );
+    }
 }
 
 fn display_name(p: &Path) -> String {
@@ -198,9 +342,25 @@ mod tests {
         assert_eq!(last.rects[0].id, s[0].root_id);
         assert!(f.iter().all(|fr| fr.rects[0].size <= s[0].total_size));
 
+        // 第一帧在预列一级目录后立即发出：三个一级目录全部出现，
+        // 均标记为待扫描且面积相等（不必等遍历逐个扫到）
+        let first = &f[0];
+        let top: Vec<&RectNode> = first.rects.iter().filter(|r| r.depth == 1).collect();
+        assert_eq!(top.len(), 3, "首帧应包含全部一级目录");
+        assert!(top.iter().all(|r| r.pending), "首帧的一级目录应全部待扫描");
+        let areas: Vec<f64> = top.iter().map(|r| r.w * r.h).collect();
+        assert!(
+            areas.iter().all(|a| (a - areas[0]).abs() / areas[0] < 0.05),
+            "首帧一级目录应等大: {areas:?}"
+        );
+
         // 树已发布，且与汇总一致；临时目录非卷根 → 不应有可用空间伪节点
         let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
         assert_eq!(tree.arena[tree.root as usize].size, s[0].total_size);
+        assert!(
+            tree.arena.iter().all(|n| !n.pending),
+            "扫描完成后不应残留待扫描标记"
+        );
         assert_eq!(
             tree.arena.iter().filter(|n| n.kind == Kind::Free).count(),
             0,
@@ -416,29 +576,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 回归：文件节点自身的大小不得被重复累加。文件带着真实大小入树，增量聚合
-    /// 应只加到父目录链上——此前从文件自身起累加，文件显示为真实值的 2 倍，
-    /// 且在同级布局中占位偏大。
+    /// 扫描开始时预列的一级文件不能重复入树或重复计数。
     #[test]
-    fn file_nodes_keep_real_size() {
+    fn root_level_files_counted_once() {
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
 
-        let root = std::env::temp_dir().join("disk-sniffer-file-size-fixture");
+        let root = std::env::temp_dir().join("disk-sniffer-prelist-fixture");
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for f in 0..5u32 {
+            std::fs::write(root.join(format!("top_{f}.bin")), vec![0u8; 1000]).unwrap();
+        }
         std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("top.bin"), vec![0u8; 1000]).unwrap();
-        std::fs::write(root.join("sub").join("inner.bin"), vec![0u8; 300]).unwrap();
+        for f in 0..4u32 {
+            std::fs::write(root.join("sub").join(format!("s_{f}.bin")), vec![0u8; 500]).unwrap();
+        }
+
+        let frames: Arc<StdMutex<Vec<ScanFramePayload>>> = Arc::new(StdMutex::new(Vec::new()));
+        let fr = frames.clone();
+        handle.listen_any("scan-frame", move |ev| {
+            if let Ok(p) = serde_json::from_str::<ScanFramePayload>(ev.payload()) {
+                fr.lock().unwrap().push(p);
+            }
+        });
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let sm = summaries.clone();
+        handle.listen_any("scan-complete", move |ev| {
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
 
         let st = Arc::new(SessionScanState::new());
+        st.frame_interval_ms.store(0, Ordering::SeqCst);
         run_scan(handle, "test".into(), st.clone(), root.to_string_lossy().into_owned());
 
+        let s = summaries.lock().unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].files, 9, "一级文件 5 + 子目录文件 4，预列不得重复计数");
+        assert_eq!(s[0].dirs, 2, "根 + 1 个子目录");
+        assert_eq!(s[0].total_size, 5 * 1000 + 4 * 500);
+
+        // 首帧：一级文件带真实大小（不得翻倍），子目录待扫描
+        let f = frames.lock().unwrap();
+        let top: Vec<&RectNode> = f[0].rects.iter().filter(|r| r.depth == 1).collect();
+        assert_eq!(top.len(), 6);
+        assert_eq!(top.iter().filter(|r| r.pending).count(), 1);
+        assert!(top.iter().filter(|r| !r.pending).all(|r| r.size == 1000));
+
+        // 最终树：根的直接子节点恰好 6 个，无重复；每个文件节点都是真实大小
         let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
-        let mut files: Vec<u64> =
-            tree.arena.iter().filter(|n| n.kind == Kind::File).map(|n| n.size).collect();
-        files.sort_unstable();
-        assert_eq!(files, vec![300, 1000], "文件节点应保持真实大小");
-        assert_eq!(tree.arena[tree.root as usize].size, 1300, "目录大小不受影响");
+        assert_eq!(tree.arena[tree.root as usize].children.len(), 6);
+        let file_sizes: Vec<u64> = tree
+            .arena
+            .iter()
+            .filter(|n| n.kind == Kind::File)
+            .map(|n| n.size)
+            .collect();
+        assert_eq!(file_sizes.len(), 9);
+        assert_eq!(file_sizes.iter().filter(|&&s| s == 1000).count(), 5);
+        assert_eq!(file_sizes.iter().filter(|&&s| s == 500).count(), 4);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -586,6 +784,7 @@ fn scan_inner<R: tauri::Runtime>(
         kind: Kind::Dir,
         size: 0,
         children: Vec::new(),
+        pending: false,
     });
     dir_index.insert(root.clone(), root_id);
 
@@ -599,6 +798,7 @@ fn scan_inner<R: tauri::Runtime>(
                 kind: Kind::Free,
                 size: free,
                 children: Vec::new(),
+                pending: false,
             });
             arena[root_id as usize].children.push(id);
         }
@@ -615,9 +815,9 @@ fn scan_inner<R: tauri::Runtime>(
 
     let mut last_emit = Instant::now();
     let mut last_dir = root_path.to_string();
-    let mut frame_index: u32 = 0;
+    let src = FrameSource { app, session_id, state, used_bytes };
 
-    // 读目录失败（权限等）的父目录集合，扫描结束后补「不可访问」伪叶节点
+    // 读目录时有个别条目读失败的父目录集合，出帧前补「不可访问」伪叶节点
     let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
     let fd = failed_dirs.clone();
     let walk = jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
@@ -633,6 +833,27 @@ fn scan_inner<R: tauri::Runtime>(
             }
         });
     });
+
+    // 先预列一级条目并立即出第一帧：扫描一开始就能看到全部一级目录
+    let mut listed_files = prelist_root(
+        &root,
+        root_id,
+        &mut arena,
+        &mut dir_index,
+        &files,
+        &bytes,
+        &errors,
+        &skipped,
+    );
+    let mut frame_index: u32 = 1;
+    src.emit(
+        &arena,
+        frame_index,
+        files.load(Ordering::Relaxed),
+        dirs.load(Ordering::Relaxed),
+        bytes.load(Ordering::Relaxed),
+        root_path,
+    );
 
     for entry in walk {
         // 暂停：等待恢复或取消（50ms 轮询），暂停期间不出帧
@@ -663,11 +884,14 @@ fn scan_inner<R: tauri::Runtime>(
         }
 
         if ft.is_dir() {
-            ensure_dir(&path, &mut arena, &mut dir_index);
+            let (id, _) = ensure_dir(&path, &mut arena, &mut dir_index);
+            arena[id as usize].pending = false; // 开始扫描该目录：不再是占位
             dirs.fetch_add(1, Ordering::Relaxed);
             if let Some(s) = path.to_str() {
                 last_dir = s.to_string();
             }
+        } else if ft.is_file() && listed_files.remove(&path) {
+            // 扫描开始时已预列入树并计数，不重复处理
         } else if ft.is_file() {
             let size = match std::fs::metadata(&path) {
                 Ok(m) => m.len(),
@@ -688,6 +912,7 @@ fn scan_inner<R: tauri::Runtime>(
                 kind: Kind::File,
                 size,
                 children: Vec::new(),
+                pending: false,
             });
             arena[parent as usize].children.push(id);
             add_size_to_ancestors(&mut arena, parent, size);
@@ -701,75 +926,23 @@ fn scan_inner<R: tauri::Runtime>(
         if now.duration_since(last_emit) >= Duration::from_millis(interval) {
             last_emit = now;
             frame_index += 1;
-            let (vw, vh) = *state.viewport.lock().unwrap_or_else(|e| e.into_inner());
-            let show_free = state.show_free.load(Ordering::Relaxed);
-            let show_unacc = state.show_unaccessible.load(Ordering::Relaxed);
-            // 预览根跟随前端导航：默认扫描根，可被 set_preview_root 切换
-            let proot = *state
-                .preview_root
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut rects = layout::layout(
+            src.emit(
                 &arena,
-                proot,
-                vw,
-                vh,
-                FRAME_MAX_DEPTH,
-                FRAME_MAX_RECTS,
-                show_free,
-                show_unacc,
-            );
-            for r in &mut rects {
-                r.provisional = true;
-            }
-            let _ = app.emit(
-                "scan-frame",
-                ScanFramePayload {
-                    session_id: session_id.to_string(),
-                    root_id: proot,
-                    frame_index,
-                    rects,
-                    width: vw,
-                    height: vh,
-                    used_bytes,
-                },
-            );
-            let _ = app.emit(
-                "scan-progress",
-                ScanProgress {
-                    session_id: session_id.to_string(),
-                    files: files.load(Ordering::Relaxed),
-                    dirs: dirs.load(Ordering::Relaxed),
-                    bytes: bytes.load(Ordering::Relaxed),
-                    used_bytes,
-                    current: last_dir.clone(),
-                },
+                frame_index,
+                files.load(Ordering::Relaxed),
+                dirs.load(Ordering::Relaxed),
+                bytes.load(Ordering::Relaxed),
+                &last_dir,
             );
         }
     }
 
     // 大小已随入树增量聚合到各层祖先，无需再整体聚合
 
-    // 不可访问空间：为读目录失败的父目录补伪叶节点（大小未知，不计入聚合）
-    {
-        let dirs: Vec<PathBuf> = failed_dirs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned()
-            .collect();
-        for p in dirs {
-            let (parent, _) = ensure_dir(&p, &mut arena, &mut dir_index);
-            let id = arena.len() as u32;
-            arena.push(Node {
-                name: "不可访问".into(),
-                parent: Some(parent),
-                kind: Kind::Unaccessible,
-                size: 0,
-                children: Vec::new(),
-            });
-            arena[parent as usize].children.push(id);
-        }
+    // 收尾：补齐尚未入树的不可访问区域；清除「待扫描」标记（最终布局不占位）
+    flush_unaccessible(&mut arena, &mut dir_index, &failed_dirs);
+    for n in &mut arena {
+        n.pending = false;
     }
 
     // 先复位扫描/暂停标志再发完成事件：前端收到「已取消/已完成」翻回扫描按钮时，

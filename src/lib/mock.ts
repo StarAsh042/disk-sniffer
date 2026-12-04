@@ -21,6 +21,7 @@ const SUB_NAMES = [
 const FILE_NAMES = [
   "report-2026.xlsx", "backup.zip", "model.safetensors", "movie.mp4", "setup.exe",
   "logs.txt", "photo.jpg", "crash.dmp", "data.parquet", "app.apk", "video-cut.mp4", "disk.img",
+  "wallpaper.webp", "icon.gif", "song.mp3", "manual.pdf", "docs.docx", "source.rar",
 ];
 
 const nodes: MockNode[] = [];

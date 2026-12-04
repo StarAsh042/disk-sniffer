@@ -2,7 +2,12 @@
   import { onMount } from "svelte";
   import { layoutTree, nodePath, setViewport } from "./api";
   import { fmtBytes, fmtPct } from "./format";
-  import { blockColor, type Appearance } from "./appearance";
+  import {
+    blockColor,
+    extensionColors,
+    fileExt,
+    type Appearance,
+  } from "./appearance";
   import type { RectNode, ScanFrame } from "./types";
 
   type Props = {
@@ -284,10 +289,20 @@
 
   // ---------- 绘制 ----------
 
+  // 后缀 → 文件类型颜色（外观设置变化时重建）
+  const extColors = $derived(extensionColors(appearance));
+
   function fillColor(r: RectNode, hot: boolean): string {
     if (r.kind === "free") return hot ? "#414d63" : "#2c3542";
     if (r.kind === "unaccessible") return hot ? "#5c3540" : "#43272e";
     const share = r.parentSize > 0 ? r.size / r.parentSize : 0;
+    // 文件类型配色：命中后缀的文件用设定的颜色；过浅时压暗，保证标签可读
+    if (!r.isDir) {
+      const t = extColors.get(fileExt(r.name));
+      if (t) {
+        return `hsl(${t.h} ${Math.round(t.s)}% ${Math.round(Math.min(t.l, 70) + (hot ? 9 : 0))}%)`;
+      }
+    }
     const c = blockColor(appearance, r.depth, share, r.isDir ? "dir" : "file");
     const light = Math.round(c.l + 8 * Math.min(1, share) + (hot ? 9 : 0));
     return `hsl(${c.h} ${c.s}% ${light}%)`;

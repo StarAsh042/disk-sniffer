@@ -235,6 +235,60 @@ header.bar,
   margin: 14px 0 0;
   font-size: 11px;
 }
+.hint {
+  margin: 4px 0 10px;
+  font-size: 12px;
+}
+
+/* 设置对话框内容较多：加宽并允许滚动 */
+.modal.settings {
+  width: 540px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+/* ---------- 文件类型配色 ---------- */
+.type-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.type-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.type-name {
+  width: 104px;
+  flex: none;
+}
+.type-ext {
+  flex: 1;
+  min-width: 0;
+}
+.type-swatch {
+  width: 32px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+}
+.type-swatch.on {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.type-del {
+  width: 28px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  color: var(--muted);
+}
+.type-del:hover:not(:disabled) {
+  color: var(--danger);
+}
+.type-add {
+  margin-top: 10px;
+}
 
 .depth-ctl {
   display: flex;

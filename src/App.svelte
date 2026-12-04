@@ -16,7 +16,14 @@
     togglePause,
   } from "./lib/api";
   import { fmtBytes, fmtDuration } from "./lib/format";
-  import { DEFAULT_APPEARANCE, loadAppearance, saveAppearance, type Appearance } from "./lib/appearance";
+  import ColorPicker from "./lib/ColorPicker.svelte";
+  import {
+    defaultAppearance,
+    loadAppearance,
+    saveAppearance,
+    splitExtensions,
+    type Appearance,
+  } from "./lib/appearance";
   import type {
     DriveInfo,
     RectNode,
@@ -45,6 +52,8 @@
   let previewEnabled = $state(true);
   let frameInterval = $state(200);
   let appearance = $state<Appearance>(loadAppearance());
+  // 设置对话框里正在展开方形选色器的文件类型行（-1 表示没有）
+  let picking = $state(-1);
 
   const active = $derived(sessions.find((s) => s.id === activeId) ?? sessions[0]);
   const currentRootId = $derived(
@@ -371,8 +380,22 @@
   function resetSettings(): void {
     previewEnabled = true;
     frameInterval = 200;
-    appearance = { ...DEFAULT_APPEARANCE };
+    appearance = defaultAppearance();
+    picking = -1;
     saveAppearance(appearance);
+  }
+
+  // ---------- 文件类型配色 ----------
+
+  function addType(): void {
+    appearance.typeColors.push({ name: "新类型", extensions: [], color: "#4da3ff" });
+    picking = appearance.typeColors.length - 1;
+  }
+
+  function removeType(i: number): void {
+    appearance.typeColors.splice(i, 1);
+    if (picking === i) picking = -1;
+    else if (picking > i) picking -= 1;
   }
 </script>
 
@@ -578,7 +601,7 @@
       onkeydown={(e) => e.key === "Enter" && (settingsOpen = false)}
     >
       <div
-        class="modal"
+        class="modal settings"
         role="dialog"
         aria-modal="true"
         aria-label="设置"
@@ -621,6 +644,45 @@
           </div>
         {/if}
         <p class="muted about">字号随方块大小连续自适应。</p>
+        <h3>文件类型配色</h3>
+        <p class="muted hint">
+          后缀匹配的文件方块使用对应颜色；目录与其余文件沿用上方的着色方法。同一后缀被多个类型命中时，靠前的优先。
+        </p>
+        <div class="type-list">
+          {#each appearance.typeColors as t, i (i)}
+            <div class="type-row">
+              <input class="type-name" bind:value={t.name} placeholder="名称" aria-label="类型名称" />
+              <input
+                class="type-ext"
+                value={t.extensions.join(" ")}
+                oninput={(e) => (t.extensions = splitExtensions(e.currentTarget.value))}
+                placeholder="后缀，如 jpg png webp"
+                aria-label="后缀"
+                spellcheck="false"
+              />
+              <button
+                class="type-swatch"
+                class:on={picking === i}
+                style="background: {t.color}"
+                title="选择颜色"
+                aria-label="选择颜色"
+                onclick={() => (picking = picking === i ? -1 : i)}
+              ></button>
+              <button
+                class="type-del"
+                title="删除此类型"
+                aria-label="删除此类型"
+                onclick={() => removeType(i)}
+              >
+                ×
+              </button>
+            </div>
+            {#if picking === i}
+              <ColorPicker value={t.color} onchange={(hex) => (t.color = hex)} />
+            {/if}
+          {/each}
+        </div>
+        <button class="type-add" onclick={addType}>＋ 添加类型</button>
         <div class="set-actions">
           <button onclick={resetSettings}>恢复默认</button>
           <span class="flex-spacer"></span>

@@ -23,6 +23,8 @@ export interface RectNode {
   h: number;
   /** 扫描中的临时数据：大小为已扫描部分的下界 */
   provisional: boolean;
+  /** 待扫描目录：已发现但尚未开始扫描，大小为占位值 */
+  pending: boolean;
 }
 
 export interface ScanProgress {

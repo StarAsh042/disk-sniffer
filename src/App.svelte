@@ -12,6 +12,7 @@
     setFrameInterval,
     setPreviewRoot,
     setShowFlags,
+    setViewport,
     startScan,
     togglePause,
   } from "./lib/api";
@@ -52,6 +53,8 @@
   let previewEnabled = $state(true);
   let frameInterval = $state(200);
   let appearance = $state<Appearance>(loadAppearance());
+  // 内容区（实时预览的视口）：开始扫描前把它的尺寸同步给后端
+  let mainEl = $state<HTMLElement>();
   // 设置对话框里正在展开方形选色器的文件类型行（-1 表示没有）
   let picking = $state(-1);
 
@@ -151,6 +154,11 @@
     s.etaText = "估算中…";
     s.rootIsVolume = /^[a-zA-Z]:\\?$/i.test(target);
     try {
+      // 先同步内容区尺寸再开始扫描：扫描一开始就会按视口布局并立即发出首帧
+      //（实时预览组件此时还没挂载，来不及自己同步）
+      if (mainEl && mainEl.clientWidth >= 20) {
+        await setViewport(s.id, mainEl.clientWidth, mainEl.clientHeight);
+      }
       await startScan(s.id, target);
     } catch (e) {
       s.errorMsg = String(e);
@@ -445,7 +453,7 @@
       class="toggle icon"
       class:on={active.showFree}
       onclick={toggleFree}
-      disabled={!canAct || !active.rootIsVolume}
+      disabled={currentRootId < 0 || !active.rootIsVolume}
       title={active.rootIsVolume ? "显示可用空间（扫描时快照，不计入目录总量）" : "仅扫描整个卷（如 C:\\）时可用"}
     >
       ◫
@@ -454,7 +462,7 @@
       class="toggle icon"
       class:on={active.showUnacc}
       onclick={toggleUnacc}
-      disabled={!canAct || !active.rootIsVolume}
+      disabled={currentRootId < 0 || !active.rootIsVolume}
       title={active.rootIsVolume ? "显示不可访问区域（大小未知）" : "仅扫描整个卷时可用"}
     >
       ⛔
@@ -509,7 +517,7 @@
     <div class="error">{active.errorMsg}</div>
   {/if}
 
-  <main>
+  <main bind:this={mainEl}>
     {#if currentRootId >= 0 || active.scanning}
       <Treemap
         sessionId={active.id}

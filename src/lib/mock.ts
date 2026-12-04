@@ -1,6 +1,8 @@
 /**
  * 浏览器 Mock 实现：无 Tauri 后端时也能完整体验 UI。
- * 支持多会话并行（每个 sessionId 独立进度/暂停/显示开关）。
+ * 支持多会话并行（每个 sessionId 独立进度/暂停/显示开关/预览根）。
+ * 扫描过程与后端行为一致：开始时先给出全部一级条目（目录标记「待扫描」），
+ * 其后逐步揭示更深层；导航/显示开关变化时立即补一帧，暂停时同样生效。
  */
 import type { RectNode, ScanEvent } from "./types";
 
@@ -12,6 +14,8 @@ interface MockNode {
   kind: MockKind;
   size: number;
   children: number[];
+  /** 已发现但尚未开始扫描（只出现在扫描帧的裁剪树里，大小为占位值） */
+  pending: boolean;
 }
 
 const SUB_NAMES = [
@@ -34,7 +38,7 @@ function genChildren(parent: number, depth: number, budget: number): number {
     const id = nodes.length;
     nodes.push({
       name: SUB_NAMES[(id * 7 + depth * 3) % SUB_NAMES.length],
-      parent, kind: "dir", size: 0, children: [],
+      parent, kind: "dir", size: 0, children: [], pending: false,
     });
     nodes[parent].children.push(id);
     sum += genChildren(id, depth + 1, budget * (0.25 + Math.random() * 0.5));
@@ -44,7 +48,7 @@ function genChildren(parent: number, depth: number, budget: number): number {
     const id = nodes.length;
     nodes.push({
       name: FILE_NAMES[(id * 5 + depth) % FILE_NAMES.length],
-      parent, kind: "file", size, children: [],
+      parent, kind: "file", size, children: [], pending: false,
     });
     nodes[parent].children.push(id);
     sum += size;
@@ -54,14 +58,14 @@ function genChildren(parent: number, depth: number, budget: number): number {
 }
 
 // 根节点 id = 0
-nodes.push({ name: "C:", parent: -1, kind: "dir", size: 0, children: [] });
+nodes.push({ name: "C:", parent: -1, kind: "dir", size: 0, children: [], pending: false });
 genChildren(0, 1, 4.2e11);
 // 可用空间伪节点（快照值，不计入目录聚合）+ 一个不可访问示例
 const freeId = nodes.length;
-nodes.push({ name: "可用空间", parent: 0, kind: "free", size: 4.3e11, children: [] });
+nodes.push({ name: "可用空间", parent: 0, kind: "free", size: 4.3e11, children: [], pending: false });
 nodes[0].children.push(freeId);
 const unaccId = nodes.length;
-nodes.push({ name: "不可访问区域", parent: 0, kind: "unaccessible", size: 3e9, children: [] });
+nodes.push({ name: "不可访问区域", parent: 0, kind: "unaccessible", size: 3e9, children: [], pending: false });
 nodes[0].children.push(unaccId);
 
 // ---------- squarify 的 TS 移植（与 layout.rs 保持一致） ----------
@@ -148,9 +152,10 @@ function squarify(
   return out;
 }
 
+/** 布局一棵 Mock 树；扫描帧传入按进度裁剪的树，其余情况用完整的 nodes */
 function mockLayout(
   rootId: number, width: number, height: number, maxDepth: number,
-  showFree: boolean, showUnacc: boolean,
+  showFree: boolean, showUnacc: boolean, tree: MockNode[] = nodes,
 ): RectNode[] {
   const out: RectNode[] = [];
   // 目录标题条高度，与后端 layout.rs 的 PAD_TOP 保持一致（须容纳 14px 标签的名称行）
@@ -160,27 +165,56 @@ function mockLayout(
     id: number, x: number, y: number, w: number, h: number,
     depth: number, parentSize: number,
   ) => {
-    const n = nodes[id];
+    const n = tree[id];
     out.push({
       id, name: n.name, size: n.size, parentSize,
-      isDir: n.kind === "dir", kind: n.kind, depth, x, y, w, h, provisional: false,
+      isDir: n.kind === "dir", kind: n.kind, depth, x, y, w, h,
+      provisional: false, pending: n.pending,
     });
     if (out.length >= 10000 || depth >= maxDepth || !n.children.length) return;
     const ix = x + PAD_SIDE, iy = y + PAD_TOP;
     const iw = w - PAD_SIDE * 2, ih = h - PAD_TOP - PAD_SIDE;
     if (iw < 16 || ih < 18 || iw * ih < 600) return;
     // 显示开关在布局前过滤（与后端一致）：被隐藏的伪节点不占布局空间
-    const kids: [number, number][] = n.children
-      .filter((c) =>
-        nodes[c].kind === "free" ? showFree : nodes[c].kind === "unaccessible" ? showUnacc : true,
-      )
-      .map((c) => [c, nodes[c].size] as [number, number]);
+    let kids: [number, number][] = n.children
+      .filter((c) => {
+        const k = tree[c].kind;
+        return k === "free" ? showFree : k === "unaccessible" ? showUnacc : true;
+      })
+      .map((c) => {
+        const nd = tree[c];
+        // 不可访问区域大小未知：给父目录总量的 0.5% 作为最小可见面积
+        const size = nd.kind === "unaccessible" && nd.size === 0 ? Math.max(1, Math.floor(n.size / 200)) : nd.size;
+        return [c, size] as [number, number];
+      });
+    // 待扫描目录占位（同 layout.rs）：优先取「已开始扫描的兄弟目录」的平均大小；
+    // 一个目录都还没开始时，把其余已知条目的总量平分给它们
+    if (kids.some(([c]) => tree[c].pending)) {
+      let dirSum = 0;
+      let dirCnt = 0;
+      let allSum = 0;
+      let pendingCnt = 0;
+      for (const [c, sz] of kids) {
+        const nd = tree[c];
+        allSum += sz;
+        if (nd.pending) pendingCnt++;
+        else if (nd.kind === "dir") {
+          dirSum += sz;
+          dirCnt++;
+        }
+      }
+      const placeholder =
+        dirCnt > 0 && dirSum > 0
+          ? Math.floor(dirSum / dirCnt)
+          : Math.max(1, Math.floor(allSum / Math.max(1, pendingCnt)));
+      kids = kids.map(([c, sz]) => [c, tree[c].pending ? placeholder : sz] as [number, number]);
+    }
     kids.sort((a, b) => b[1] - a[1]);
     for (const [cid, r] of squarify(kids, ix, iy, iw, ih)) {
       recurse(cid, r.x, r.y, r.w, r.h, depth + 1, n.size);
     }
   };
-  recurse(rootId, 0, 0, width, height, 0, nodes[rootId].size);
+  recurse(rootId, 0, 0, width, height, 0, tree[rootId].size);
   return out;
 }
 
@@ -195,6 +229,61 @@ function mockPath(id: number): string {
   return ["C:", ...parts].join("\\");
 }
 
+// ---------- 扫描过程模拟 ----------
+
+const TOTAL_TICKS = 14;
+
+function sortedChildren(id: number): number[] {
+  return [...nodes[id].children].sort((a, b) => nodes[b].size - nodes[a].size);
+}
+
+let orderCache: number[] | null = null;
+/** 发现顺序：一级条目全部排最前（对应后端开始扫描时预列一级目录），其后按深度优先逐步揭示 */
+function discoveryOrder(): number[] {
+  if (orderCache) return orderCache;
+  const level1 = sortedChildren(0);
+  const inLevel1 = new Set(level1);
+  const rest: number[] = [];
+  const walk = (id: number) => {
+    for (const c of sortedChildren(id)) {
+      if (!inLevel1.has(c)) rest.push(c);
+      walk(c);
+    }
+  };
+  for (const c of level1) walk(c);
+  orderCache = [0, ...level1, ...rest];
+  return orderCache;
+}
+
+/**
+ * 按发现数量裁剪出一棵「扫描中」的树：目录大小 = 已发现文件之和（增量聚合的下界），
+ * 有子节点但一个都还没发现的目录标记为待扫描。
+ */
+function frameTree(count: number): MockNode[] {
+  const order = discoveryOrder();
+  const discovered = new Set(order.slice(0, count));
+  const tree = new Array<MockNode>(nodes.length);
+  for (const id of discovered) {
+    const n = nodes[id];
+    const kids = n.children.filter((c) => discovered.has(c));
+    const keepsOwnSize = n.kind !== "dir";
+    tree[id] = {
+      ...n,
+      children: kids,
+      size: keepsOwnSize ? n.size : 0,
+      pending: !keepsOwnSize && n.children.length > 0 && kids.length === 0,
+    };
+  }
+  for (let i = order.length - 1; i >= 0; i--) {
+    const n = tree[order[i]];
+    // 可用空间 / 不可访问是伪节点，不参与目录大小聚合（与后端一致）
+    if (n && (n.kind === "dir" || n.kind === "file") && n.parent >= 0 && tree[n.parent]) {
+      tree[n.parent].size += n.size;
+    }
+  }
+  return tree;
+}
+
 // ---------- 多会话模拟 ----------
 
 const listeners = new Set<(e: ScanEvent) => void>();
@@ -203,6 +292,7 @@ let viewport = { width: 1280, height: 720 };
 let frameIntervalMs = 200;
 interface Sim {
   tick: number;
+  frames: number;
   path: string;
   paused: boolean;
   previewRoot: number;
@@ -221,11 +311,32 @@ function stopTimerIfIdle(): void {
   }
 }
 
+/** 推送一帧实时预览：一级条目在首帧即全部出现，更深层随进度揭示 */
+function emitFrame(id: string, sim: Sim): void {
+  const fl = flags.get(id) ?? { free: false, unacc: false };
+  const order = discoveryOrder();
+  const level1 = nodes[0].children.length;
+  const rest = order.length - 1 - level1;
+  const count = Math.min(order.length, 1 + level1 + Math.floor((rest * sim.tick) / TOTAL_TICKS));
+  const rects = mockLayout(
+    sim.previewRoot, viewport.width, viewport.height, 3, fl.free, fl.unacc, frameTree(count),
+  ).map((r) => ({ ...r, provisional: true }));
+  sim.frames += 1;
+  listeners.forEach((l) =>
+    l({
+      type: "frame",
+      data: {
+        sessionId: id, rootId: sim.previewRoot, frameIndex: sim.frames, rects,
+        width: viewport.width, height: viewport.height, usedBytes: 5.9e11,
+      },
+    }),
+  );
+}
+
 function mockTick(): void {
   for (const [id, sim] of [...sims]) {
     if (sim.paused) continue;
     sim.tick++;
-    const fl = flags.get(id) ?? { free: false, unacc: false };
     listeners.forEach((l) =>
       l({
         type: "progress",
@@ -239,24 +350,10 @@ function mockTick(): void {
         },
       }),
     );
-    // 按设置的帧间隔推送实时预览帧（过滤开关同步生效）
+    // 按设置的帧间隔推送实时预览帧
     const framesEvery = Math.max(1, Math.round(frameIntervalMs / 110));
-    if (sim.tick % framesEvery === 0) {
-      const all = mockLayout(
-        sim.previewRoot, viewport.width, viewport.height, 3, fl.free, fl.unacc,
-      );
-      const count = Math.min(all.length, Math.max(6, Math.floor((all.length * sim.tick) / 14)));
-      const rects = all
-        .slice(0, count)
-        .map((r) => ({ ...r, provisional: true }));
-      listeners.forEach((l) =>
-        l({
-          type: "frame",
-          data: { sessionId: id, rootId: sim.previewRoot, frameIndex: Math.floor(sim.tick / 2), rects, width: viewport.width, height: viewport.height, usedBytes: 5.9e11 },
-        }),
-      );
-    }
-    if (sim.tick >= 14) {
+    if (sim.tick % framesEvery === 0) emitFrame(id, sim);
+    if (sim.tick >= TOTAL_TICKS) {
       let dirs = 0;
       let files = 0;
       for (const n of nodes) n.kind === "dir" ? dirs++ : files++;
@@ -304,11 +401,16 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
         { mount: "C:\\", total: 1.02e12, free: 4.3e11 },
         { mount: "D:\\", total: 4e12, free: 2.1e12 },
       ];
-    case "start_scan":
-      sims.set(session, { tick: 0, path: (args.path as string) || "C:\\", paused: false, previewRoot: 0 });
+    case "start_scan": {
+      const sim: Sim = {
+        tick: 0, frames: 0, path: (args.path as string) || "C:\\", paused: false, previewRoot: 0,
+      };
+      sims.set(session, sim);
       flags.set(session, { free: false, unacc: false });
+      emitFrame(session, sim); // 预列一级条目：首帧立即给出
       ensureTimer();
       return null;
+    }
     case "cancel_scan": {
       if (sims.has(session)) {
         sims.delete(session);
@@ -324,8 +426,12 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
       return sim.paused;
     }
     case "set_preview_root": {
+      // 与后端一致：切换预览根后立即补一帧（暂停时同样生效）
       const sim = sims.get(session);
-      if (sim) sim.previewRoot = (args.rootId as number) || 0;
+      if (sim) {
+        sim.previewRoot = (args.rootId as number) || 0;
+        emitFrame(session, sim);
+      }
       return null;
     }
     case "set_viewport":
@@ -334,9 +440,12 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
         height: (args.height as number) || 720,
       };
       return null;
-    case "set_show_flags":
+    case "set_show_flags": {
       flags.set(session, { free: !!args.free, unacc: !!args.unaccessible });
+      const sim = sims.get(session);
+      if (sim) emitFrame(session, sim);
       return null;
+    }
     case "set_frame_interval":
       frameIntervalMs = (args.intervalMs as number) || 200;
       return null;

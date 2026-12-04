@@ -304,8 +304,10 @@
       }
     }
     const c = blockColor(appearance, r.depth, share, r.isDir ? "dir" : "file");
+    // 待扫描目录：降低饱和度，与已有真实大小的方块区分
+    const sat = r.pending ? Math.round(c.s * 0.45) : c.s;
     const light = Math.round(c.l + 8 * Math.min(1, share) + (hot ? 9 : 0));
-    return `hsl(${c.h} ${c.s}% ${light}%)`;
+    return `hsl(${c.h} ${sat}% ${light}%)`;
   }
 
   function draw(): void {
@@ -376,8 +378,11 @@
     // 第二行（大小）：高度放得下才显示
     if (r.h >= lineH + fs + 4) {
       ctx.fillStyle = "rgba(215,224,238,0.6)";
-      const sizeText =
-        r.kind === "unaccessible" ? "大小未知" : `${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`;
+      const sizeText = r.pending
+        ? "待扫描"
+        : r.kind === "unaccessible"
+          ? "大小未知"
+          : `${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`;
       ctx.fillText(fitText(ctx, sizeText, max), tx, r.y + 2 + lineH);
     }
     ctx.restore();
@@ -462,6 +467,9 @@
       {:else if tip.rect.kind === "unaccessible"}
         <div class="tip-row">不可访问区域</div>
         <div class="tip-row muted">权限不足，大小未知</div>
+      {:else if tip.rect.pending}
+        <div class="tip-row">待扫描</div>
+        <div class="tip-row muted">已发现、尚未开始扫描 · 大小未知</div>
       {:else}
         <div class="tip-row">
           {tip.rect.provisional ? "≥ " : ""}{fmtBytes(tip.rect.size)}{tip.rect.parentSize > 0 ? ` · 占父目录 ${fmtPct(tip.rect.size, tip.rect.parentSize)}` : ""}

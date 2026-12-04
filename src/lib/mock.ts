@@ -61,11 +61,12 @@ function genChildren(parent: number, depth: number, budget: number): number {
 nodes.push({ name: "C:", parent: -1, kind: "dir", size: 0, children: [], pending: false });
 genChildren(0, 1, 4.2e11);
 // 可用空间伪节点（快照值，不计入目录聚合）+ 一个不可访问示例
+// （大小未知，布局时按父目录的 0.5% 给最小可见面积，与后端一致）
 const freeId = nodes.length;
 nodes.push({ name: "可用空间", parent: 0, kind: "free", size: 4.3e11, children: [], pending: false });
 nodes[0].children.push(freeId);
 const unaccId = nodes.length;
-nodes.push({ name: "不可访问区域", parent: 0, kind: "unaccessible", size: 3e9, children: [], pending: false });
+nodes.push({ name: "不可访问区域", parent: 0, kind: "unaccessible", size: 0, children: [], pending: false });
 nodes[0].children.push(unaccId);
 
 // ---------- squarify 的 TS 移植（与 layout.rs 保持一致） ----------
@@ -77,72 +78,288 @@ interface R {
   h: number;
 }
 
-function worstRatio(row: [number, number][], newA: number, total: number, span: number): number {
-  if (total <= 0 || span <= 0) return Infinity;
-  const s2 = total * total;
-  let worst = 0;
-  const check = (a: number) => {
-    const x = (a * span * span) / s2;
-    const r = x > 1 ? x : 1 / x;
-    if (r > worst) worst = r;
-  };
-  for (const [, a] of row) check(a);
-  check(newA);
-  return worst;
+/** 归一化面积后的一个子块 */
+interface Slot {
+  id: number;
+  area: number;
+  /** 末尾伪块（可用空间 / 不可访问） */
+  trailing: boolean;
 }
 
+/** 排好序但尚未换算成坐标的一行 */
+interface Row {
+  items: Slot[];
+  area: number;
+  /** 起行时剩余矩形的长边：之后评估「并入这一行」时要用同一个值 */
+  span: number;
+}
+
+/** 末尾排序级别：普通条目 0；可用空间 1；不可访问 2——伪块不论大小都排在最后 */
+function trailingRank(kind: MockKind): number {
+  return kind === "free" ? 1 : kind === "unaccessible" ? 2 : 0;
+}
+
+/** 伪块的落脚处：并入当前行 / 并入最后一个普通行 / 另起一行 / 当前行并回上一行后再另起一行 /
+ *  当前行连同伪块一起并回上一行 */
+type Spot = "cur" | "lastReal" | "new" | "merge" | "mergeJoin";
+
+/** 细条惩罚系数：方块的「难看程度」= 长宽比 + 该系数 / 最短边像素数（几个像素宽的细条
+ *  在长宽比上和宽带差不多，实际既看不清也点不中，所以额外扣分） */
+const SLIVER_PENALTY = 400;
+
+function thickness(row: Row): number {
+  return row.area / row.span;
+}
+
+/** 行里有没有看得见的普通条目——不足半像素宽的条目怎么放都看不见，不算数 */
+function showsReal(row: Row): boolean {
+  const t = thickness(row);
+  return t >= 0.5 && row.items.some((s) => !s.trailing && s.area >= 0.5 * t);
+}
+
+/** 行内单个矩形的长宽比：沿行方向长 a / t，垂直行方向长 t（t = total / span） */
+function itemRatio(a: number, total: number, span: number): number {
+  if (total <= 0 || span <= 0) return Infinity;
+  const x = (a * span * span) / (total * total);
+  return x > 1 ? x : 1 / x;
+}
+
+/** 一行矩形里最差的长宽比；不足半像素宽的条目看不见，不计 */
+function rowRatio(row: Slot[], total: number, span: number): number {
+  if (total <= 0 || span <= 0) return Infinity;
+  const t = total / span;
+  return row
+    .filter((s) => s.area >= 0.5 * t)
+    .reduce((worst, s) => Math.max(worst, itemRatio(s.area, total, span)), 0);
+}
+
+/** 在一行里追加一个矩形后，这一行的最差长宽比 */
+function worstRatio(row: Slot[], newA: number, total: number, span: number): number {
+  return Math.max(rowRatio(row, total, span), itemRatio(newA, total, span));
+}
+
+/** 一个方块的「难看程度」：长宽比 + 细条惩罚，再按大小打折（占整块区域 x% 的方块只算 x / 0.5 的份量）；
+ *  unit 即整块区域的 0.5%（不可访问的最小可见面积） */
+function blockScore(a: number, total: number, span: number, unit: number): number {
+  const t = total / span;
+  const weight = Math.min(1, a / unit);
+  return (itemRatio(a, total, span) + SLIVER_PENALTY / Math.min(a / t, t)) * weight;
+}
+
+/** 一行里最难看的方块得分；只用于给末尾伪块挑落脚处 */
+function rowScore(row: Slot[], total: number, span: number, unit: number): number {
+  if (total <= 0 || span <= 0) return Infinity;
+  const t = total / span;
+  return row
+    // 不足半像素的条目怎么放都看不见，不参与评分（整行不足半像素厚同理）
+    .filter((s) => t >= 0.5 && s.area >= 0.5 * t)
+    .reduce((worst, s) => Math.max(worst, blockScore(s.area, total, span, unit)), 0);
+}
+
+/**
+ * 与 layout.rs 的 squarify 相同：items 的顺序即布局顺序（大的在前、伪块在末尾）。
+ * 伪块在「当前行 / 最后一个普通行 / 另起一行 / 并回上一行」之间择优，
+ * 标准是尾部几行里最难看的方块（rowScore）尽可能不难看。
+ */
 function squarify(
-  items: [number, number][],
+  items: { id: number; size: number; rank: number }[],
   x: number,
   y: number,
   w: number,
   h: number,
 ): [number, R][] {
   if (!items.length || w <= 0 || h <= 0) return [];
-  const total = items.reduce((s, it) => s + it[1], 0);
+  const total = items.reduce((s, it) => s + it.size, 0);
   const area = w * h;
-  let areas: [number, number][] = items.map(([id, s]) => {
-    if (total <= 0) return [id, area / items.length];
-    return [id, s === 0 ? total * 1e-9 : s] as [number, number];
-  });
-  const sum = areas.reduce((s, a) => s + a[1], 0);
-  areas = areas.map(([id, a]) => [id, (a * area) / sum] as [number, number]);
-  areas.sort((a, b) => b[1] - a[1]);
+  let slots: Slot[] = items.map((it) => ({
+    id: it.id,
+    area: total <= 0 ? area / items.length : it.size === 0 ? total * 1e-9 : it.size,
+    trailing: it.rank > 0,
+  }));
+  const sum = slots.reduce((s, p) => s + p.area, 0);
+  slots = slots.map((p) => ({ ...p, area: (p.area * area) / sum }));
+  // 连半像素见方都占不到的条目（零大小文件等）怎么摆都看不见，不参与布局
+  slots = slots.filter((p) => p.area >= 0.25);
+  const kept = slots.reduce((s, p) => s + p.area, 0);
+  if (kept <= 0) return [];
+  slots = slots.map((p) => ({ ...p, area: (p.area * area) / kept }));
+  // 评分用的面积单位：整块区域的 0.5%（不可访问的最小可见面积）
+  const unit = area / 200;
 
-  const out: [number, R][] = [];
-  let rx = x, ry = y, rw = w, rh = h, i = 0;
-  while (i < areas.length) {
+  // 第一遍：组行。行沿剩余矩形的长边铺开，厚度 = 行面积 / 长边。
+  const rows: Row[] = [];
+  let i = 0;
+  // 当前行刚因「连同伪块并回上一行」而空出：后续伪块可以继续跟进那一行，而不是直接另起一行
+  let merged = false;
+  nextRow: while (i < slots.length) {
+    // 已提交的各行铺开之后剩余的矩形（伪块可能改写前面的行，所以每次重算）
+    let rw = w;
+    let rh = h;
+    for (const r of rows) {
+      const t = r.area / Math.max(rw, rh);
+      if (rw >= rh) rh -= t;
+      else rw -= t;
+    }
     if (rw <= 0.5 || rh <= 0.5) break;
     const horiz = rw >= rh;
     const span = horiz ? rw : rh;
-    const row: [number, number][] = [];
-    let rowArea = 0;
+    const row: Row = { items: [], area: 0, span };
     let best = Infinity;
-    while (i < areas.length) {
-      const a = areas[i][1];
-      const s2 = rowArea + a;
-      const wr = worstRatio(row, a, s2, span);
-      if (row.length && wr > best) break;
-      best = wr;
-      row.push(areas[i]);
-      rowArea = s2;
-      i++;
+    while (i < slots.length) {
+      const slot = slots[i];
+      if (!slot.trailing) {
+        const joined = row.area + slot.area;
+        // 不足半像素宽的条目直接收下：它看不见，也不该左右这一行的取舍
+        if (slot.area < (0.5 * joined) / span) {
+          row.items.push(slot);
+          row.area = joined;
+          i++;
+          continue;
+        }
+        const wr = worstRatio(row.items, slot.area, joined, span);
+        if (row.items.length && wr > best) break;
+        best = wr;
+        row.items.push(slot);
+        row.area = joined;
+        i++;
+        continue;
+      }
+      const empty = row.items.length === 0;
+      if (empty && !merged) {
+        // 行首：此前已判定它另起一行（或根本没有普通行），直接落座
+        row.items.push(slot);
+        row.area += slot.area;
+        i++;
+        continue;
+      }
+      // 伪块择优：逐个评估候选落脚处，取代价最小的（代价相同取先评估的）
+      const a = slot.area;
+      const withIt = [...row.items, slot];
+      const curScore = empty ? 0 : rowScore(row.items, row.area, span, unit);
+      let real = -1;
+      for (let k = rows.length - 1; k >= 0 && real < 0; k--) if (showsReal(rows[k])) real = k;
+      // 当前行只剩看不见的发丝条目：并回上一个普通行——它们反正看不见，
+      // 留着反而会在铺矩形时因不足半像素被整行丢掉
+      if (!empty && thickness(row) < 0.5 && row.items.some((s) => !s.trailing) && real >= 0) {
+        rows[real].items.push(...row.items);
+        rows[real].area += row.area;
+        merged = true;
+        continue nextRow;
+      }
+      const realScore = real >= 0 ? rowScore(rows[real].items, rows[real].area, rows[real].span, unit) : 0;
+      // 当前行提交后剩余矩形的长边：伪块另起一行时只有这块地方可用
+      const nextSpan = horiz ? Math.max(rw, rh - thickness(row)) : Math.max(rh, rw - thickness(row));
+      const alone = blockScore(a, a, nextSpan, unit);
+      // 排在它之后的伪块（通常是个头更小的不可访问块）能落在哪一行取决于它的去处，
+      // 所以评估时要连它们一起算，免得它给自己挑了好位置，却把追随者挤成细条。
+      const followers = slots.slice(i + 1);
+      const fArea = followers.reduce((s, p) => s + p.area, 0);
+      const withAll = [...withIt, ...followers];
+      // 它另起一行时追随者的着落：跟进新行（视作一个整块）或并入最后一个普通行，取较好的
+      const followersCost = (intoMerged: boolean): number => {
+        if (!followers.length) return 0;
+        const withItRow = blockScore(a + fArea, a + fArea, nextSpan, unit);
+        const last = rows[real];
+        const tail = intoMerged ? [...last.items, ...row.items, ...followers] : [...last.items, ...followers];
+        const area = last.area + fArea + (intoMerged ? row.area : 0);
+        return Math.min(withItRow, rowScore(tail, area, last.span, unit));
+      };
+
+      let bestCost = Infinity;
+      let spot: Spot = "cur";
+      const consider = (cost: number, s: Spot) => {
+        if (cost < bestCost) {
+          bestCost = cost;
+          spot = s;
+        }
+      };
+      if (!empty) consider(Math.max(rowScore(withAll, row.area + a + fArea, span, unit), realScore), "cur");
+      if (real >= 0) {
+        const last = rows[real];
+        const toReal = rowScore([...last.items, slot], last.area + a, last.span, unit);
+        if (empty) {
+          // 当前行刚因「并入上一行」而空出：后续伪块可以继续跟进那一行
+          consider(toReal, "lastReal");
+          consider(Math.max(realScore, alone), "new");
+        } else if (showsReal(row)) {
+          // 当前行有看得见的普通条目：它自己也算尾部的一部分，另起一行时保持原样
+          consider(Math.max(curScore, realScore, alone, followersCost(false)), "new");
+          const tailArea = last.area + row.area;
+          consider(
+            Math.max(
+              rowScore([...last.items, ...row.items], tailArea, last.span, unit),
+              alone,
+              followersCost(true),
+            ),
+            "merge",
+          );
+          consider(
+            rowScore([...last.items, ...row.items, slot, ...followers], tailArea + a + fArea, last.span, unit),
+            "mergeJoin",
+          );
+        } else {
+          consider(Math.max(toReal, curScore), "lastReal");
+          consider(Math.max(curScore, realScore, alone), "new");
+        }
+      } else {
+        consider(Math.max(curScore, alone), "new");
+      }
+      if (spot === "cur") {
+        row.items = withIt;
+        row.area += a;
+        i++;
+      } else if (spot === "lastReal") {
+        rows[real].items.push(slot);
+        rows[real].area += a;
+        i++;
+      } else if (spot === "new") {
+        if (!empty) break;
+        // 刚空出来的行由它重新起头
+        row.items.push(slot);
+        row.area += a;
+        merged = false;
+        i++;
+      } else if (spot === "merge") {
+        rows[real].items.push(...row.items);
+        rows[real].area += row.area;
+        continue nextRow; // 前面的行变厚了，按新的剩余矩形重新起行
+      } else {
+        rows[real].items.push(...row.items, slot);
+        rows[real].area += row.area + a;
+        merged = true;
+        i++;
+        continue nextRow; // 当前行已空出，按新的剩余矩形重新评估后续伪块
+      }
     }
-    const t = rowArea / span;
+    if (!row.items.length) break;
+    rows.push(row);
+  }
+
+  // 第二遍：逐行铺满矩形
+  const out: [number, R][] = [];
+  let rx = x;
+  let ry = y;
+  let rw = w;
+  let rh = h;
+  for (const row of rows) {
+    if (rw <= 0.5 || rh <= 0.5) break;
+    const horiz = rw >= rh;
+    const span = horiz ? rw : rh;
+    const t = row.area / span;
     if (horiz) {
       let cx = rx;
-      for (const [id, a] of row) {
-        const cw = a / t;
-        out.push([id, { x: cx, y: ry, w: cw, h: t }]);
+      for (const s of row.items) {
+        const cw = s.area / t;
+        out.push([s.id, { x: cx, y: ry, w: cw, h: t }]);
         cx += cw;
       }
       ry += t;
       rh -= t;
     } else {
       let cy = ry;
-      for (const [id, a] of row) {
-        const ch = a / t;
-        out.push([id, { x: rx, y: cy, w: t, h: ch }]);
+      for (const s of row.items) {
+        const ch = s.area / t;
+        out.push([s.id, { x: rx, y: cy, w: t, h: ch }]);
         cy += ch;
       }
       rx += t;
@@ -176,7 +393,7 @@ function mockLayout(
     const iw = w - PAD_SIDE * 2, ih = h - PAD_TOP - PAD_SIDE;
     if (iw < 16 || ih < 18 || iw * ih < 600) return;
     // 显示开关在布局前过滤（与后端一致）：被隐藏的伪节点不占布局空间
-    let kids: [number, number][] = n.children
+    let kids = n.children
       .filter((c) => {
         const k = tree[c].kind;
         return k === "free" ? showFree : k === "unaccessible" ? showUnacc : true;
@@ -185,21 +402,21 @@ function mockLayout(
         const nd = tree[c];
         // 不可访问区域大小未知：给父目录总量的 0.5% 作为最小可见面积
         const size = nd.kind === "unaccessible" && nd.size === 0 ? Math.max(1, Math.floor(n.size / 200)) : nd.size;
-        return [c, size] as [number, number];
+        return { id: c, size, rank: trailingRank(nd.kind) };
       });
     // 待扫描目录占位（同 layout.rs）：优先取「已开始扫描的兄弟目录」的平均大小；
     // 一个目录都还没开始时，把其余已知条目的总量平分给它们
-    if (kids.some(([c]) => tree[c].pending)) {
+    if (kids.some((k) => tree[k.id].pending)) {
       let dirSum = 0;
       let dirCnt = 0;
       let allSum = 0;
       let pendingCnt = 0;
-      for (const [c, sz] of kids) {
-        const nd = tree[c];
-        allSum += sz;
+      for (const k of kids) {
+        const nd = tree[k.id];
+        allSum += k.size;
         if (nd.pending) pendingCnt++;
         else if (nd.kind === "dir") {
-          dirSum += sz;
+          dirSum += k.size;
           dirCnt++;
         }
       }
@@ -207,9 +424,10 @@ function mockLayout(
         dirCnt > 0 && dirSum > 0
           ? Math.floor(dirSum / dirCnt)
           : Math.max(1, Math.floor(allSum / Math.max(1, pendingCnt)));
-      kids = kids.map(([c, sz]) => [c, tree[c].pending ? placeholder : sz] as [number, number]);
+      kids = kids.map((k) => (tree[k.id].pending ? { ...k, size: placeholder } : k));
     }
-    kids.sort((a, b) => b[1] - a[1]);
+    // 排列顺序：普通条目按大小降序在前；可用空间、不可访问不论大小都固定排在末尾
+    kids.sort((a, b) => a.rank - b.rank || b.size - a.size);
     for (const [cid, r] of squarify(kids, ix, iy, iw, ih)) {
       recurse(cid, r.x, r.y, r.w, r.h, depth + 1, n.size);
     }

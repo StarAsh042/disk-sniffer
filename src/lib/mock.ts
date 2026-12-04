@@ -147,7 +147,10 @@ function squarify(
   return out;
 }
 
-function mockLayout(rootId: number, width: number, height: number, maxDepth: number): RectNode[] {
+function mockLayout(
+  rootId: number, width: number, height: number, maxDepth: number,
+  showFree: boolean, showUnacc: boolean,
+): RectNode[] {
   const out: RectNode[] = [];
   const PAD_TOP = 14;
   const PAD_SIDE = 2;
@@ -164,7 +167,12 @@ function mockLayout(rootId: number, width: number, height: number, maxDepth: num
     const ix = x + PAD_SIDE, iy = y + PAD_TOP;
     const iw = w - PAD_SIDE * 2, ih = h - PAD_TOP - PAD_SIDE;
     if (iw < 16 || ih < 18 || iw * ih < 600) return;
-    const kids: [number, number][] = n.children.map((c) => [c, nodes[c].size]);
+    // 显示开关在布局前过滤（与后端一致）：被隐藏的伪节点不占布局空间
+    const kids: [number, number][] = n.children
+      .filter((c) =>
+        nodes[c].kind === "free" ? showFree : nodes[c].kind === "unaccessible" ? showUnacc : true,
+      )
+      .map((c) => [c, nodes[c].size] as [number, number]);
     kids.sort((a, b) => b[1] - a[1]);
     for (const [cid, r] of squarify(kids, ix, iy, iw, ih)) {
       recurse(cid, r.x, r.y, r.w, r.h, depth + 1, n.size);
@@ -232,8 +240,8 @@ function mockTick(): void {
     // 按设置的帧间隔推送实时预览帧（过滤开关同步生效）
     const framesEvery = Math.max(1, Math.round(frameIntervalMs / 110));
     if (sim.tick % framesEvery === 0) {
-      const all = mockLayout(sim.previewRoot, viewport.width, viewport.height, 3).filter((r) =>
-        r.kind === "free" ? fl.free : r.kind === "unaccessible" ? fl.unacc : true,
+      const all = mockLayout(
+        sim.previewRoot, viewport.width, viewport.height, 3, fl.free, fl.unacc,
       );
       const count = Math.min(all.length, Math.max(6, Math.floor((all.length * sim.tick) / 14)));
       const rects = all
@@ -332,8 +340,15 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
       return null;
     case "layout_tree": {
       const fl = flags.get(session) ?? { free: false, unacc: false };
-      return mockLayout(0, (args.width as number) || 1280, (args.height as number) || 720, args.depth as number)
-        .filter((r) => (r.kind === "free" ? fl.free : r.kind === "unaccessible" ? fl.unacc : true));
+      // 按当前视图根布局（进入下一级后只显示该子树）
+      return mockLayout(
+        (args.rootId as number) || 0,
+        (args.width as number) || 1280,
+        (args.height as number) || 720,
+        args.depth as number,
+        fl.free,
+        fl.unacc,
+      );
     }
     case "node_path":
       return mockPath(args.id as number);

@@ -26,7 +26,8 @@
     SessionState,
   } from "./lib/types";
 
-  const APP_VERSION = "0.5.0";
+  // 由构建时从 package.json 注入，避免多处版本号不同步
+  const APP_VERSION = __APP_VERSION__;
 
   const PRESETS: { id: Appearance["method"]; name: string }[] = [
     { id: "sniffer", name: "单色渐变" },

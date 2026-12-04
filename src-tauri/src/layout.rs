@@ -373,7 +373,7 @@ mod tests {
             file("real", 0, 100_000_000),
         ];
         let rects = layout(&arena, 0, 800.0, 600.0, 2, 10000, false, false);
-        // 零大小文件面积归一化后是亚像素，会被丢弃（下钻进目录时
+        // 零大小文件面积归一化后是亚像素，会被丢弃（进入下一级时
         // total=0 走均分逻辑仍可见）；这里只要求不 panic、无 NaN、不越界
         assert!(rects.len() >= 2);
         assert!(rects.iter().any(|r| r.name == "real"));

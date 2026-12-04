@@ -1,6 +1,6 @@
 [package]
 name = "disk-sniffer"
-version = "0.6.0"
+version = "0.7.0"
 description = "An open-source disk space analyzer built with Tauri 2 + Svelte"
 edition = "2021"
 

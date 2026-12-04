@@ -152,7 +152,8 @@ function mockLayout(
   showFree: boolean, showUnacc: boolean,
 ): RectNode[] {
   const out: RectNode[] = [];
-  const PAD_TOP = 14;
+  // 目录标题条高度，与后端 layout.rs 的 PAD_TOP 保持一致（须容纳 14px 标签的名称行）
+  const PAD_TOP = 22;
   const PAD_SIDE = 2;
   const recurse = (
     id: number, x: number, y: number, w: number, h: number,

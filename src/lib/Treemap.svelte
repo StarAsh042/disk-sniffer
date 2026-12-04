@@ -21,7 +21,7 @@
     showUnacc: boolean;
     /** 文本过滤：*.jpg、>100MB，逗号分隔，仅影响显示 */
     filterText: string;
-    /** 外观设置（颜色预设/基色/填充风格/圆角描边字号间隙） */
+    /** 外观设置（着色方法预设 + 自定义基色） */
     appearance: Appearance;
     onDrill: (r: RectNode) => void;
     onUp: () => void;
@@ -51,7 +51,6 @@
   /** 实际绘制的矩形（含补间几何与淡入透明度） */
   type DrawRect = RectNode & { alpha: number };
   let viewRects = $state<DrawRect[]>([]);
-  const prevGeom = new Map<number, { x: number; y: number; w: number; h: number; a: number }>();
   let animRaf = 0;
 
   const pathCache = new Map<number, string>();
@@ -163,10 +162,11 @@
     void showUnacc;
     if (!scanning) scheduleLayout();
   });
-  // 绘制矩形（补间输出）或悬停变化 → 重绘
+  // 绘制矩形（补间输出）/悬停/外观变化 → 重绘
   $effect(() => {
     void viewRects;
     void hover;
+    void appearance;
     draw();
   });
 
@@ -289,43 +289,8 @@
     if (r.kind === "unaccessible") return hot ? "#5c3540" : "#43272e";
     const share = r.parentSize > 0 ? r.size / r.parentSize : 0;
     const c = blockColor(appearance, r.depth, share, r.isDir ? "dir" : "file");
-    const light = Math.round(c.l + (appearance.fill === "flat" ? 0 : 8 * Math.min(1, share)) + (hot ? 9 : 0));
+    const light = Math.round(c.l + 8 * Math.min(1, share) + (hot ? 9 : 0));
     return `hsl(${c.h} ${c.s}% ${light}%)`;
-  }
-
-  // 网点 / 斜纹填充图案（按外观惰性生成）
-  let dotPattern: CanvasPattern | null = null;
-  let stripePattern: CanvasPattern | null = null;
-  function patternFor(ctx: CanvasRenderingContext2D, kind: "dots" | "stripe"): CanvasPattern | null {
-    if (kind === "dots" && dotPattern) return dotPattern;
-    if (kind === "stripe" && stripePattern) return stripePattern;
-    const c = document.createElement("canvas");
-    c.width = 8;
-    c.height = 8;
-    const p = c.getContext("2d");
-    if (!p) return null;
-    p.strokeStyle = "rgba(255,255,255,0.16)";
-    p.fillStyle = "rgba(255,255,255,0.20)";
-    if (kind === "dots") {
-      p.beginPath();
-      p.arc(2, 2, 1, 0, Math.PI * 2);
-      p.fill();
-      p.beginPath();
-      p.arc(6, 6, 1, 0, Math.PI * 2);
-      p.fill();
-    } else {
-      p.lineWidth = 1.5;
-      p.beginPath();
-      p.moveTo(-2, 6);
-      p.lineTo(6, -2);
-      p.moveTo(2, 10);
-      p.lineTo(10, 2);
-      p.stroke();
-    }
-    const pat = ctx.createPattern(c, "repeat");
-    if (kind === "dots") dotPattern = pat;
-    else stripePattern = pat;
-    return pat;
   }
 
   function draw(): void {
@@ -357,27 +322,48 @@
     }
   }
 
+  // 标签字号随方块高度连续自适应：块高 / 3，限制在 9–14px。
+  // 布局为每个目录预留的标题条（后端 PAD_TOP = 22px）按 14px 上限设计：
+  // 有子块的目录高度 ≥ 42px → 字号恒为 14px，名称行完整落在标题条内不被子块遮挡。
+  function labelFontSize(r: RectNode): number {
+    return Math.max(9, Math.min(14, Math.round(r.h / 3)));
+  }
+
+  // 超宽文本截断为「前缀…」（按码点截断，避免拆散代理对；二分减少测量次数）
+  function fitText(ctx: CanvasRenderingContext2D, text: string, max: number): string {
+    if (ctx.measureText(text).width <= max) return text;
+    const chars = Array.from(text);
+    let lo = 0;
+    let hi = chars.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (ctx.measureText(`${chars.slice(0, mid).join("")}…`).width <= max) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo > 0 ? `${chars.slice(0, lo).join("")}…` : "…";
+  }
+
   function drawLabel(ctx: CanvasRenderingContext2D, r: RectNode, hot: boolean): void {
-    if (r.w < 46 || r.h < 14) return;
+    const fs = labelFontSize(r);
+    const lineH = Math.round(fs * 1.3);
+    const padX = Math.max(3, Math.round(fs * 0.36));
+    // 放不下名字行（至少三个字符宽）就不画
+    if (r.h < fs + 4 || r.w < fs * 3.2 + padX * 2) return;
     ctx.save();
     ctx.beginPath();
     ctx.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
     ctx.clip();
-    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = `${fs}px 'Segoe UI', system-ui, sans-serif`;
     ctx.fillStyle = hot ? "#ffe9c4" : "rgba(235,240,250,0.92)";
-    const max = r.w - 8;
-    if (ctx.measureText(r.name).width > max) {
-      let t = r.name;
-      while (t.length > 1 && ctx.measureText(`${t}…`).width > max) t = t.slice(0, -1);
-      ctx.fillText(`${t}…`, r.x + 4, r.y + 2);
-    } else {
-      ctx.fillText(r.name, r.x + 4, r.y + 2);
-    }
-    if (r.h >= 28) {
+    const max = r.w - padX * 2;
+    const tx = r.x + padX;
+    ctx.fillText(fitText(ctx, r.name, max), tx, r.y + 2);
+    // 第二行（大小）：高度放得下才显示
+    if (r.h >= lineH + fs + 4) {
       ctx.fillStyle = "rgba(215,224,238,0.6)";
       const sizeText =
         r.kind === "unaccessible" ? "大小未知" : `${r.provisional ? "≥ " : ""}${fmtBytes(r.size)}`;
-      ctx.fillText(sizeText, r.x + 4, r.y + 15);
+      ctx.fillText(fitText(ctx, sizeText, max), tx, r.y + 2 + lineH);
     }
     ctx.restore();
   }

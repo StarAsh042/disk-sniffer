@@ -28,12 +28,10 @@
 
   const APP_VERSION = "0.5.0";
 
-  const PRESETS: { id: Appearance["palette"]; name: string }[] = [
-    { id: "deepblue", name: "深空蓝" },
-    { id: "contrast", name: "高对比" },
-    { id: "warm", name: "暖沙" },
-    { id: "coolgray", name: "冷灰" },
-    { id: "custom", name: "自定义" },
+  const PRESETS: { id: Appearance["method"]; name: string }[] = [
+    { id: "sniffer", name: "单色渐变" },
+    { id: "multicolor", name: "按深度多彩" },
+    { id: "custom", name: "自定义基色" },
   ];
 
   let drives = $state<DriveInfo[]>([]);
@@ -602,50 +600,26 @@
         </div>
         <h3>外观</h3>
         <div class="set-row">
-          <span>颜色预设</span>
+          <span>着色方法</span>
           <div class="preset-row">
             {#each PRESETS as p (p.id)}
               <button
                 class="preset"
-                class:on={appearance.palette === p.id}
-                onclick={() => (appearance.palette = p.id)}
+                class:on={appearance.method === p.id}
+                onclick={() => (appearance.method = p.id)}
               >
                 {p.name}
               </button>
             {/each}
           </div>
         </div>
-        {#if appearance.palette === "custom"}
+        {#if appearance.method === "custom"}
           <div class="set-row">
             <span>基色</span>
-            <input type="range" min="0" max="360" bind:value={appearance.hue} />
+            <input type="range" min="0" max="360" bind:value={appearance.customHue} />
           </div>
         {/if}
-        <div class="set-row">
-          <span>填充风格</span>
-          <select bind:value={appearance.fill}>
-            <option value="gradient">渐变</option>
-            <option value="flat">扁平纯色</option>
-            <option value="dots">网点纹理</option>
-            <option value="stripe">斜纹</option>
-          </select>
-        </div>
-        <div class="set-row">
-          <span>圆角</span>
-          <input type="range" min="0" max="8" step="1" bind:value={appearance.radius} />
-        </div>
-        <div class="set-row">
-          <span>描边</span>
-          <input type="range" min="0" max="2" step="0.5" bind:value={appearance.stroke} />
-        </div>
-        <div class="set-row">
-          <span>字号</span>
-          <input type="range" min="9" max="14" step="1" bind:value={appearance.fontSize} />
-        </div>
-        <div class="set-row">
-          <span>间隙</span>
-          <input type="range" min="0" max="6" step="1" bind:value={appearance.pad} />
-        </div>
+        <p class="muted about">字号随方块大小连续自适应。</p>
         <div class="set-actions">
           <button onclick={resetSettings}>恢复默认</button>
           <span class="flex-spacer"></span>

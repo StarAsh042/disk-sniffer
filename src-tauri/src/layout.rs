@@ -7,7 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::{Kind, Node};
 
-const PAD_TOP: f64 = 14.0; // 目录标题条高度
+/// 目录标题条高度：上边距 2 + 最大标签字号 14px 的行高（约 1.33 倍 = 19）+ 下方留白 1。
+///
+/// 前端标签字号 = clamp(块高 / 3, 9, 14)。能展开子块的目录高度至少为
+/// `PAD_TOP + MIN_INNER_H + PAD_SIDE` = 42px ≥ 3 × 14，此时字号恒为上限 14px，
+/// 因此目录名称行必然完整落在标题条内，不会被后绘制的子块遮挡。
+/// （`src/lib/mock.ts` 的浏览器 Mock 布局需保持同一值。）
+const PAD_TOP: f64 = 22.0;
 const PAD_SIDE: f64 = 2.0;
 const MIN_INNER_W: f64 = 16.0;
 const MIN_INNER_H: f64 = 18.0;
@@ -326,6 +332,36 @@ mod tests {
             assert!(r.x >= -0.01 && r.y >= -0.01);
             assert!(r.x + r.w <= 1024.01 && r.y + r.h <= 768.01);
         }
+    }
+
+    #[test]
+    fn title_strip_fits_largest_adaptive_label() {
+        // 前端标签字号上限 14px（块高 / 3，限 9–14）；名称行 = 上边距 2 + 行高 1.33 × 字号
+        const LABEL_MAX: f64 = 14.0;
+        assert!(2.0 + LABEL_MAX * 1.33 <= PAD_TOP, "标题条放不下最大字号的名称行");
+        // 可展开子块的目录最小高度对应的字号必须已是上限：字号在展开后不会溢出标题条
+        let min_expanding_h = PAD_TOP + MIN_INNER_H + PAD_SIDE;
+        assert!((min_expanding_h / 3.0).round() >= LABEL_MAX);
+
+        // 实际布局：凡有子块的目录，其高度都不小于该下限
+        let mut arena = vec![
+            dir("root", None, vec![1, 2, 3]),
+            dir("a", Some(0), vec![3, 4]),
+            file("x", 0, 60_000_000),
+            file("y", 1, 20_000_000),
+            file("z", 1, 10_000_000),
+        ];
+        aggregate_sizes(&mut arena);
+        let rects = layout(&arena, 0, 1024.0, 768.0, 4, 10_000, false, false);
+        let mut expanding = 0;
+        for (i, r) in rects.iter().enumerate() {
+            let has_child = rects.get(i + 1).is_some_and(|n| n.depth == r.depth + 1);
+            if has_child {
+                expanding += 1;
+                assert!(r.h >= min_expanding_h - 0.01, "可展开目录过矮: {r:?}");
+            }
+        }
+        assert!(expanding >= 2, "应至少有两个目录展开了子块");
     }
 
     #[test]

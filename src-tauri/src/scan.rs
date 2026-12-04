@@ -61,8 +61,10 @@ pub struct ScanFramePayload {
     pub used_bytes: u64,
 }
 
-/// 文件入树时沿父链即时累加大小（增量聚合）：
+/// 从 `start` 节点自身起沿父链逐级累加大小（增量聚合）：
 /// 实时预览帧与扫描完成后的最终大小由此保持一致。
+/// 文件节点自身带着真实大小入树，因此调用方传入的是其**父目录**，
+/// 否则文件自己的大小会被加两次（曾导致文件显示为真实值的 2 倍、占位偏大）。
 fn add_size_to_ancestors(arena: &mut [Node], start: u32, delta: u64) {
     let mut cur = start as usize;
     loop {
@@ -414,6 +416,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 回归：文件节点自身的大小不得被重复累加。文件带着真实大小入树，增量聚合
+    /// 应只加到父目录链上——此前从文件自身起累加，文件显示为真实值的 2 倍，
+    /// 且在同级布局中占位偏大。
+    #[test]
+    fn file_nodes_keep_real_size() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        let root = std::env::temp_dir().join("disk-sniffer-file-size-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("top.bin"), vec![0u8; 1000]).unwrap();
+        std::fs::write(root.join("sub").join("inner.bin"), vec![0u8; 300]).unwrap();
+
+        let st = Arc::new(SessionScanState::new());
+        run_scan(handle, "test".into(), st.clone(), root.to_string_lossy().into_owned());
+
+        let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
+        let mut files: Vec<u64> =
+            tree.arena.iter().filter(|n| n.kind == Kind::File).map(|n| n.size).collect();
+        files.sort_unstable();
+        assert_eq!(files, vec![300, 1000], "文件节点应保持真实大小");
+        assert_eq!(tree.arena[tree.root as usize].size, 1300, "目录大小不受影响");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 用户报障序列：扫描中点暂停 → 点取消（此时线程阻塞在暂停等待中）→
     /// 立即点扫描。取消命令会等待线程退出（≤3s），随后必须可以立即重扫。
     #[test]
@@ -661,7 +690,7 @@ fn scan_inner<R: tauri::Runtime>(
                 children: Vec::new(),
             });
             arena[parent as usize].children.push(id);
-            add_size_to_ancestors(&mut arena, id, size);
+            add_size_to_ancestors(&mut arena, parent, size);
             files.fetch_add(1, Ordering::Relaxed);
             bytes.fetch_add(size, Ordering::Relaxed);
         }

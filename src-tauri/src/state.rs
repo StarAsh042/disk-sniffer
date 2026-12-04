@@ -96,6 +96,9 @@ pub struct SessionScanState {
     pub show_unaccessible: AtomicBool,
     /// 扫描暂停标志：暂停时扫描循环等待恢复，取消仍即时生效
     pub paused: AtomicBool,
+    /// 请求扫描线程立即补一帧：预览根（导航）或显示开关变化时由命令置位。
+    /// 暂停期间没有周期帧，但扫描线程仍会响应此请求，保证导航与开关在暂停时可用。
+    pub frame_request: AtomicBool,
     pub scanning: AtomicBool,
     pub cancel: AtomicBool,
 }
@@ -112,6 +115,7 @@ impl SessionScanState {
             show_free: AtomicBool::new(false),
             show_unaccessible: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+            frame_request: AtomicBool::new(false),
             scanning: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
         }

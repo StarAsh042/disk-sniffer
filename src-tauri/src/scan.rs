@@ -170,8 +170,40 @@ fn prelist_root(
     listed_files
 }
 
+/// 无法读取的目录（权限不足等）转为「不可访问」节点：大小未知、不计入聚合，
+/// 让不可访问区域随发现即时出现，而不必等扫描结束。该目录通常已在树中
+/// （预列或遍历时建好），只改类型；找不到时在其父目录下补一个伪叶节点。
+fn mark_unaccessible(
+    path: Option<&Path>,
+    root: &Path,
+    arena: &mut Vec<Node>,
+    dir_index: &mut HashMap<PathBuf, u32>,
+) {
+    let Some(path) = path else { return };
+    if path == root {
+        return;
+    }
+    if let Some(&id) = dir_index.get(path) {
+        arena[id as usize].kind = Kind::Unaccessible;
+        arena[id as usize].pending = false;
+        return;
+    }
+    let Some(parent_path) = path.parent() else { return };
+    let (parent, _) = ensure_dir(parent_path, arena, dir_index);
+    let id = arena.len() as u32;
+    arena.push(Node {
+        name: display_name(path),
+        parent: Some(parent),
+        kind: Kind::Unaccessible,
+        size: 0,
+        children: Vec::new(),
+        pending: false,
+    });
+    arena[parent as usize].children.push(id);
+}
+
 /// 读目录时有个别条目读失败的父目录：在其下补「不可访问」伪叶节点（大小未知）。
-/// 扫描结束时调用。
+/// 每次出帧前调用，使这些区域随发现即时显示。
 fn flush_unaccessible(
     arena: &mut Vec<Node>,
     dir_index: &mut HashMap<PathBuf, u32>,
@@ -249,6 +281,11 @@ impl<R: tauri::Runtime> FrameSource<'_, R> {
     }
 }
 
+/// 取走「请求补帧」标志（导航 / 显示开关变化时由命令置位）。
+fn take_frame_request(state: &SessionScanState) -> bool {
+    state.frame_request.swap(false, Ordering::Relaxed)
+}
+
 fn display_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -286,6 +323,25 @@ mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
     use tauri::Listener;
+
+    /// 等待出现满足条件的帧（最多 timeout 秒），返回该帧；超时返回 None。
+    fn wait_for_frame(
+        frames: &StdMutex<Vec<ScanFramePayload>>,
+        timeout: u64,
+        ok: impl Fn(&ScanFramePayload) -> bool,
+    ) -> Option<ScanFramePayload> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+        loop {
+            let hit = frames.lock().unwrap().iter().rev().find(|f| ok(f)).cloned();
+            if hit.is_some() {
+                return hit;
+            }
+            if std::time::Instant::now() > deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 
     /// 端到端管线：真实扫描线程 → 增量聚合 → 实时预览帧 → 完成事件。
     #[test]
@@ -576,6 +632,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 用户报障：暂停后「上一级/下一级」与显示开关没有反应。暂停期间扫描线程不出
+    /// 周期帧，导航/开关变化时必须按请求（frame_request）补帧。
+    #[test]
+    fn paused_scan_emits_frames_on_request() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        let root = std::env::temp_dir().join("disk-sniffer-paused-nav-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for d in 0..2u32 {
+            let dir = root.join(format!("dir_{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..100u32 {
+                std::fs::write(dir.join(format!("f_{f}.txt")), vec![0u8; 16]).unwrap();
+            }
+        }
+
+        let frames: Arc<StdMutex<Vec<ScanFramePayload>>> = Arc::new(StdMutex::new(Vec::new()));
+        let fr = frames.clone();
+        handle.listen_any("scan-frame", move |ev| {
+            if let Ok(p) = serde_json::from_str::<ScanFramePayload>(ev.payload()) {
+                fr.lock().unwrap().push(p);
+            }
+        });
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let sm = summaries.clone();
+        handle.listen_any("scan-complete", move |ev| {
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
+
+        let st = Arc::new(SessionScanState::new());
+        st.frame_interval_ms.store(0, Ordering::SeqCst);
+        st.scanning.store(true, Ordering::SeqCst);
+        st.paused.store(true, Ordering::SeqCst); // 直接以暂停态启动
+
+        let h = handle.clone();
+        let st2 = st.clone();
+        let path = root.to_string_lossy().into_owned();
+        let t = std::thread::spawn(move || run_scan(h, "test".into(), st2, path));
+
+        // 首帧（预列一级目录）即使在暂停态也会立即发出：根为 0，一级目录全部待扫描
+        let first = wait_for_frame(&frames, 5, |f| f.root_id == 0 && f.rects.len() >= 3)
+            .expect("暂停态下也应立即收到预列一级目录的首帧");
+        let top: Vec<&RectNode> = first.rects.iter().filter(|r| r.depth == 1).collect();
+        assert_eq!(top.len(), 2);
+        assert!(top.iter().all(|r| r.pending));
+        let dir0 = top.iter().find(|r| r.name == "dir_0").unwrap().id;
+
+        // 仍然暂停：没有周期帧，也不会结束
+        let n = frames.lock().unwrap().len();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(frames.lock().unwrap().len(), n, "暂停期间不应有周期帧");
+        assert!(st.scanning.load(Ordering::SeqCst));
+
+        // 模拟「进入下一级」：set_preview_root 的逻辑 = 切换预览根 + 请求补帧
+        *st.preview_root.lock().unwrap() = dir0;
+        st.frame_request.store(true, Ordering::SeqCst);
+        let f = wait_for_frame(&frames, 2, |f| f.root_id == dir0)
+            .expect("暂停中切换预览根后应按请求补帧");
+        assert_eq!(f.rects[0].id, dir0, "补帧应以切换后的子树为根");
+        assert!(st.paused.load(Ordering::SeqCst) && st.scanning.load(Ordering::SeqCst));
+
+        // 模拟「返回上一级」+ 显示开关：同样按请求补帧（以帧数增加为准，旧帧根也是 0）
+        let n = frames.lock().unwrap().len();
+        *st.preview_root.lock().unwrap() = 0;
+        st.show_unaccessible.store(true, Ordering::SeqCst);
+        st.frame_request.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while frames.lock().unwrap().len() <= n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "暂停中切换显示开关后应按请求补帧"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(frames.lock().unwrap().last().unwrap().root_id, 0);
+
+        // 恢复后正常完成
+        st.paused.store(false, Ordering::SeqCst);
+        t.join().unwrap();
+        assert!(!st.scanning.load(Ordering::SeqCst));
+        assert_eq!(summaries.lock().unwrap().len(), 1);
+        assert_eq!(summaries.lock().unwrap()[0].files, 200);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 扫描开始时预列的一级文件不能重复入树或重复计数。
     #[test]
     fn root_level_files_counted_once() {
@@ -856,10 +1002,23 @@ fn scan_inner<R: tauri::Runtime>(
     );
 
     for entry in walk {
-        // 暂停：等待恢复或取消（50ms 轮询），暂停期间不出帧
+        // 暂停：等待恢复或取消（50ms 轮询）。暂停期间没有周期帧，但导航/显示开关
+        // 变化会置位 frame_request，在这里按请求补帧——暂停时上一级/下一级与开关照常可用
         while state.paused.load(Ordering::Relaxed) {
             if state.cancel.load(Ordering::Relaxed) {
                 break;
+            }
+            if take_frame_request(state) {
+                flush_unaccessible(&mut arena, &mut dir_index, &failed_dirs);
+                frame_index += 1;
+                src.emit(
+                    &arena,
+                    frame_index,
+                    files.load(Ordering::Relaxed),
+                    dirs.load(Ordering::Relaxed),
+                    bytes.load(Ordering::Relaxed),
+                    &last_dir,
+                );
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -867,9 +1026,14 @@ fn scan_inner<R: tauri::Runtime>(
             cancelled.store(true, Ordering::Relaxed);
             break;
         }
-        let Ok(entry) = entry else {
-            errors.fetch_add(1, Ordering::Relaxed);
-            continue;
+        let entry = match entry {
+            Ok(e) => e,
+            Err(err) => {
+                // 无法读取的目录（权限不足等）：转为「不可访问」节点，随发现即时显示
+                mark_unaccessible(err.path(), &root, &mut arena, &mut dir_index);
+                errors.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
         };
         let path = entry.path().to_path_buf();
         // 再用 symlink_metadata 分类一次：reparse point（junction）也不记录
@@ -920,11 +1084,13 @@ fn scan_inner<R: tauri::Runtime>(
             bytes.fetch_add(size, Ordering::Relaxed);
         }
 
-        // 节流：按帧间隔推送实时预览帧与进度
+        // 节流：按帧间隔推送实时预览帧与进度；预览根/显示开关变化时立即补一帧
         let now = Instant::now();
         let interval = state.frame_interval_ms.load(Ordering::Relaxed);
-        if now.duration_since(last_emit) >= Duration::from_millis(interval) {
+        let requested = take_frame_request(state);
+        if requested || now.duration_since(last_emit) >= Duration::from_millis(interval) {
             last_emit = now;
+            flush_unaccessible(&mut arena, &mut dir_index, &failed_dirs);
             frame_index += 1;
             src.emit(
                 &arena,

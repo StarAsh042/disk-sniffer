@@ -60,6 +60,7 @@ pub async fn start_scan(
     }
     st.cancel.store(false, Ordering::SeqCst);
     st.paused.store(false, Ordering::SeqCst); // 新扫描永远从非暂停开始
+    st.frame_request.store(false, Ordering::SeqCst);
     st.scanning.store(true, Ordering::SeqCst);
     std::thread::spawn(move || scan::run_scan(app, session, st, path));
     Ok(())
@@ -112,6 +113,7 @@ pub async fn toggle_pause(
 }
 
 /// 设置可用空间 / 不可访问空间的显示开关（实时预览与布局共用）。
+/// 扫描中（含暂停）切换时请求扫描线程立即补一帧，画面马上反映新开关。
 #[tauri::command]
 pub async fn set_show_flags(
     session: String,
@@ -122,21 +124,30 @@ pub async fn set_show_flags(
     let st = st_of(&state, &session);
     st.show_free.store(free, Ordering::SeqCst);
     st.show_unaccessible.store(unaccessible, Ordering::SeqCst);
+    request_frame(&st);
     Ok(())
 }
 
 /// 设置实时预览根节点（扫描中前端导航时调用，帧按该子树布局）。
+/// 同时请求立即补一帧：暂停期间没有周期帧，没有这一步，暂停后进入/返回上一级
+/// 只会改层级链接而画面不动。
 #[tauri::command]
 pub async fn set_preview_root(
     session: String,
     state: State<'_, Arc<AppState>>,
     root_id: u32,
 ) -> Result<(), String> {
-    *st_of(&state, &session)
-        .preview_root
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = root_id;
+    let st = st_of(&state, &session);
+    *st.preview_root.lock().unwrap_or_else(|e| e.into_inner()) = root_id;
+    request_frame(&st);
     Ok(())
+}
+
+/// 扫描进行中时请求扫描线程立即补一帧（预览根 / 显示开关变化后调用）。
+fn request_frame(st: &SessionScanState) {
+    if st.scanning.load(Ordering::SeqCst) {
+        st.frame_request.store(true, Ordering::SeqCst);
+    }
 }
 
 /// 设置实时预览帧间隔（毫秒）。

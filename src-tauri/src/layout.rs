@@ -156,6 +156,24 @@ fn recurse(
             }
         }
     }
+    // 不可访问区域大小未知：至少占本层布局总量的 0.5%（与 squarify 的评分单位一致）。
+    // 可用空间与待扫描占位会把总量撑得远大于父目录的真实大小，只按后者给面积，
+    // 扫描刚开始时它就会被挤成一条几乎看不见的细线。
+    let known_total: u64 = kids
+        .iter()
+        .filter(|k| {
+            let n = &arena[k.id as usize];
+            !(n.kind == Kind::Unaccessible && n.size == 0)
+        })
+        .map(|k| k.size)
+        .sum();
+    let min_visible = (known_total / 200).max(1);
+    for k in &mut kids {
+        let n = &arena[k.id as usize];
+        if n.kind == Kind::Unaccessible && n.size == 0 {
+            k.size = k.size.max(min_visible);
+        }
+    }
     // 排列顺序：普通条目按大小降序在前；可用空间、不可访问不论大小都固定排在末尾
     kids.sort_by(|a, b| a.rank.cmp(&b.rank).then(b.size.cmp(&a.size)));
     for (cid, r) in squarify(&kids, ix, iy, iw, ih) {
@@ -1000,6 +1018,63 @@ mod tests {
             assert_trailing(&rects, &list);
             let unacc = rect_of(&rects, n);
             assert!(unacc.w.min(unacc.h) >= 30.0, "不可访问被拉成了细条: {unacc:?}");
+        }
+    }
+
+    #[test]
+    fn unaccessible_keeps_min_visible_area_when_free_space_dominates() {
+        // 扫描刚开始：一级目录只有少量已发现文件，可用空间却已是大头（待扫描目录的
+        // 占位又按已知总量平分），父目录的真实大小远小于本层布局总量。
+        // 不可访问块的最小可见面积必须按布局总量算，否则会被挤成一条细线。
+        let mut arena: Vec<Node> = vec![Node {
+            name: "root".into(),
+            parent: None,
+            kind: Kind::Dir,
+            size: 0,
+            children: (1..=14).collect(),
+            pending: false,
+        }];
+        for (i, s) in LEVEL1.iter().enumerate() {
+            arena.push(Node {
+                name: format!("d{i}"),
+                parent: Some(0),
+                kind: Kind::Dir,
+                size: *s,
+                children: vec![],
+                pending: false,
+            });
+        }
+        arena.push(Node {
+            name: "可用空间".into(),
+            parent: Some(0),
+            kind: Kind::Free,
+            size: 430_000_000_000,
+            children: vec![],
+            pending: false,
+        });
+        arena.push(Node {
+            name: "不可访问".into(),
+            parent: Some(0),
+            kind: Kind::Unaccessible,
+            size: 0,
+            children: vec![],
+            pending: false,
+        });
+        arena[0].size = LEVEL1.iter().sum();
+        for (w, h) in [(1056.0, 666.0), (666.0, 1056.0)] {
+            let rects = layout(&arena, 0, w, h, 2, 10_000, true, true);
+            let inner = (w - PAD_SIDE * 2.0) * (h - PAD_TOP - PAD_SIDE);
+            let unacc = rects.iter().find(|r| r.kind == Kind::Unaccessible).expect("不可访问应显示");
+            // 0.5% 的方块夹在 99% 的可用空间里，形状不可避免偏细；关键是面积仍达到
+            // 最小可见面积、短边不是亚像素级，而不是被挤得完全看不见
+            assert!(unacc.w.min(unacc.h) >= 4.0, "不可访问被拉成了细条: {unacc:?}");
+            assert!(unacc.w * unacc.h >= 0.8 * inner / 200.0, "不可访问面积低于最小可见面积: {unacc:?}");
+            let last_real = rects
+                .iter()
+                .rposition(|r| r.kind != Kind::Free && r.kind != Kind::Unaccessible)
+                .unwrap();
+            let pos = rects.iter().position(|r| r.kind == Kind::Unaccessible).unwrap();
+            assert!(pos > last_real, "不可访问应排在所有普通条目之后");
         }
     }
 

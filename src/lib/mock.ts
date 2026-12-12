@@ -400,7 +400,7 @@ function mockLayout(
       })
       .map((c) => {
         const nd = tree[c];
-        // 不可访问区域大小未知：给父目录总量的 0.5% 作为最小可见面积
+        // 不可访问区域大小未知：先给父目录总量的 0.5% 作下界，占位算完后再按本层总量补足
         const size = nd.kind === "unaccessible" && nd.size === 0 ? Math.max(1, Math.floor(n.size / 200)) : nd.size;
         return { id: c, size, rank: trailingRank(nd.kind) };
       });
@@ -426,6 +426,18 @@ function mockLayout(
           : Math.max(1, Math.floor(allSum / Math.max(1, pendingCnt)));
       kids = kids.map((k) => (tree[k.id].pending ? { ...k, size: placeholder } : k));
     }
+    // 不可访问区域大小未知：至少占本层布局总量的 0.5%（与 squarify 的评分单位一致），
+    // 可用空间与待扫描占位把总量撑大时也保证它看得见、不被挤成细条
+    const knownTotal = kids.reduce(
+      (s, k) => s + (tree[k.id].kind === "unaccessible" && tree[k.id].size === 0 ? 0 : k.size),
+      0,
+    );
+    const minVisible = Math.max(1, Math.floor(knownTotal / 200));
+    kids = kids.map((k) =>
+      tree[k.id].kind === "unaccessible" && tree[k.id].size === 0
+        ? { ...k, size: Math.max(k.size, minVisible) }
+        : k,
+    );
     // 排列顺序：普通条目按大小降序在前；可用空间、不可访问不论大小都固定排在末尾
     kids.sort((a, b) => a.rank - b.rank || b.size - a.size);
     for (const [cid, r] of squarify(kids, ix, iy, iw, ih)) {

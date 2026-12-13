@@ -206,6 +206,17 @@ header.bar,
 .set-row select {
   min-width: 160px;
 }
+.set-row.align-top {
+  align-items: flex-start;
+}
+.excludes {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .set-col {
   display: flex;
   flex-direction: column;

@@ -30,7 +30,7 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 
 ## 截图
 
-![Disk Sniffer 主窗口：选择磁盘或自定义目录开始扫描](assets/main-window.png)
+![Disk Sniffer 界面：扫描完成后的方块图（浏览器 Mock 模式，演示数据）](assets/main-window.jpeg)
 
 ## 前置条件
 
@@ -125,14 +125,28 @@ skills/               配套 Skill（disk-sniffer/SKILL.md）
 assets/               README 截图
 ```
 
+## 参与开发
+
+> **给外部贡献者的重要说明**
+>
+> `main` 分支受保护，且仅维护者可直接推送。
+> **请向 `dev` 分支提交 Pull Request；直接向 `main` 提交的 PR 大概率不会受理。**
+
+推荐流程：
+
+1. Fork 本仓库到你自己账号
+2. 从 `dev` 分支切出特性分支（`git checkout -b feature/xxx`）
+3. 提交改动并推送到你的 Fork
+4. 向本仓库的 **`dev` 分支**开 Pull Request，等待 CI 通过与合并
+
+分支流向：`feature/xxx` → `dev`（日常集成）→ `main`（发布版本）
+
+提交 PR 前请在本地运行 `npm run check`、`npm run build`，以及 `src-tauri` 下的 `cargo test`。
+
 ## 文档
 
 - [CHANGELOG](CHANGELOG.md)
 - [LICENSE](LICENSE)
-
-## 贡献
-
-欢迎提交 issue 与 PR。提交前请运行 `npm run check`、`npm run build`，以及 `src-tauri` 下的 `cargo test`。
 
 ## 许可证
 

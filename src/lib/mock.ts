@@ -622,6 +622,7 @@ export async function mockOnScanEvent(handler: (e: ScanEvent) => void): Promise<
 }
 
 export function mockPickDirectory(): string {
+  // 演示用占位路径：不写本机真实的用户目录
   return "C:\\Users\\Example\\Documents";
 }
 
@@ -721,7 +722,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
         : null;
     case "install_mcp_dsh":
       mockMcpInstalled = true;
-      return "（浏览器 Mock）已模拟写入 DSH 配置\nSkill 已安装：C:\\Users\\Example\\.dsh\\skills\\disk-sniffer\\SKILL.md";
+      return "（浏览器 Mock）已模拟写入 DSH 配置\nSkill 已安装：%USERPROFILE%\\.dsh\\skills\\disk-sniffer\\SKILL.md";
     case "mcp_skill_content":
       return "---\nname: disk-sniffer\ndescription: 磁盘空间分析（Mock）\n---\n\n# Disk Sniffer\n\n用 scan_directory 扫描，再用 get_summary / list_entries / find_files / get_largest_files 查询。\n";
     default:

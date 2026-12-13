@@ -23,6 +23,7 @@ sysinfo = "0.33"
 rmcp = { version = "3.13.0", features = ["transport-io"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "io-std"] }
 schemars = "1"
+tauri-plugin-window-state = "2.5.1"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

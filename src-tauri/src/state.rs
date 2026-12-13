@@ -94,6 +94,8 @@ pub struct SessionScanState {
     /// 显示开关：可用空间 / 不可访问空间（layout 过滤用）
     pub show_free: AtomicBool,
     pub show_unaccessible: AtomicBool,
+    /// 扫描排除规则：名称（任意层级的目录/文件）或路径前缀，大小写不敏感
+    pub excludes: Mutex<Vec<String>>,
     /// 扫描暂停标志：暂停时扫描循环等待恢复，取消仍即时生效
     pub paused: AtomicBool,
     /// 请求扫描线程立即补一帧：预览根（导航）或显示开关变化时由命令置位。
@@ -114,6 +116,7 @@ impl SessionScanState {
             ),
             show_free: AtomicBool::new(false),
             show_unaccessible: AtomicBool::new(false),
+            excludes: Mutex::new(Vec::new()),
             paused: AtomicBool::new(false),
             frame_request: AtomicBool::new(false),
             scanning: AtomicBool::new(false),

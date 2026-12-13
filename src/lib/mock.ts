@@ -696,6 +696,24 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     }
     case "node_path":
       return mockPath(args.id as number);
+    case "largest_files": {
+      const limit = (args.limit as number) || 100;
+      return nodes
+        .map((n, id) => ({ n, id }))
+        .filter(({ n }) => n.kind === "file")
+        .sort((a, b) => b.n.size - a.n.size)
+        .slice(0, limit)
+        .map(({ n, id }) => ({ id, name: n.name, path: mockPath(id), size: n.size, parentId: n.parent }));
+    }
+    case "node_ancestors": {
+      const chain: { id: number; name: string }[] = [];
+      let cur = args.id as number;
+      while (cur >= 0) {
+        chain.push({ id: cur, name: nodes[cur].name });
+        cur = nodes[cur].parent;
+      }
+      return chain.reverse();
+    }
     case "reveal_node":
       console.warn("[mock] reveal_node", args.id);
       return null;

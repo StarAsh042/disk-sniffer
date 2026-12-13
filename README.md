@@ -21,8 +21,10 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 - 🎨 三种着色方法：单色渐变 / 按深度多彩 / 自定义基色；可按后缀为图片、视频等文件类型单独配色。
 - 🖱️ 左键单击进入下一级、右键单击返回上一级；导航历史（后退 / 前进 / Backspace）。
 - 🏷️ 多标签会话：同一窗口并行扫描多个目录，后台标签带扫描标记，关闭时自动取消。
-- 🧰 单排图标工具栏：重新扫描、打开所在位置、复制路径、暂停/继续、文本过滤（`*.jpg`、`>100MB`）、层级步进、可用空间与不可访问空间开关。
+- 🧰 单排图标工具栏：重新扫描、打开所在位置、复制路径、暂停/继续、文本过滤（`*.jpg`、`>100MB`）、层级步进、最大文件面板、可用空间与不可访问空间开关。
+- 🏆 最大文件 Top 100 面板：列出全树最大的文件，点击进入所在目录定位方块。
 - 🕳️ 可显示「可用空间」与「不可访问空间」，扫描进行中即可切换；两类方块固定在每层末尾。
+- ⚙ 设置：实时预览开关、帧间隔、扫描排除规则、着色方法、文件类型配色、MCP 接入，本地持久化。
 - ⏸ 暂停扫描时仍可进入/返回上一级、切换显示开关。
 - ⏱ 扫描条显示预计剩余时间（按字节占比估算）。
 - 🤖 MCP 接入：内置只读 MCP 服务器，agent 可查询扫描结果；设置页支持复制接入指令、一键装进 DSH（含配套 Skill），并用指示灯查看连接状态。
@@ -53,8 +55,8 @@ npm run tauri build
 
 构建产物：
 
-- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.0.0_x64-setup.exe`（安装包，推荐）
-- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.0.0_x64_en-US.msi`
+- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.1.0_x64-setup.exe`（安装包，推荐）
+- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.1.0_x64_en-US.msi`
 - 免安装：`src-tauri\target\release\disk-sniffer.exe`（同目录有 `disk-sniffer-mcp.exe` 时才能使用 MCP 接入）
 
 > 安装包未做代码签名，Windows SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」。
@@ -111,9 +113,9 @@ MCP 工具（全部只读，不返回文件内容）：
 
 | 项目版本 | 平台 | 状态 |
 |---|---|---|
-| 1.0.0 | Windows 11 x64 | 已测试 |
-| 1.0.0 | Windows 10 x64 | 未测试 |
-| 1.0.0 | macOS / Linux | 未测试（未构建） |
+| 1.1.0 | Windows 11 x64 | 已测试 |
+| 1.1.0 | Windows 10 x64 | 未测试 |
+| 1.1.0 | macOS / Linux | 未测试（未构建） |
 
 ## 项目结构
 

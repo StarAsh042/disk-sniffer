@@ -5,10 +5,12 @@
     cancelScan,
     installMcpDsh,
     isTauri,
+    largestFiles,
     listDrives,
     mcpSetup,
     mcpSkillContent,
     mcpStatus,
+    nodeAncestors,
     nodePath,
     onScanEvent,
     pickDirectory,
@@ -31,6 +33,7 @@
   } from "./lib/appearance";
   import type {
     DriveInfo,
+    FileEntry,
     McpSetup,
     McpStatusView,
     RectNode,
@@ -59,6 +62,22 @@
   let previewEnabled = $state(true);
   let frameInterval = $state(200);
   let appearance = $state<Appearance>(loadAppearance());
+  // 扫描排除规则（全局）：名称匹配任意层级，或按路径前缀；每行/逗号分隔
+  const DEFAULT_EXCLUDES = "node_modules\ntarget\n.git\n$Recycle.Bin\nSystem Volume Information";
+  function loadExcludes(): string {
+    try {
+      return localStorage.getItem("dsniffer.excludes") ?? DEFAULT_EXCLUDES;
+    } catch {
+      return DEFAULT_EXCLUDES;
+    }
+  }
+  let excludesText = $state(loadExcludes());
+  function parseExcludes(): string[] {
+    return excludesText
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
   // 内容区（实时预览的视口）：开始扫描前把它的尺寸同步给后端
   let mainEl = $state<HTMLElement>();
   // 设置对话框里正在展开方形选色器的文件类型行（-1 表示没有）
@@ -114,6 +133,8 @@
       etaSeconds: null,
       etaText: "估算中…",
       rootIsVolume: false,
+      topOpen: false,
+      topFiles: [],
     };
   }
 
@@ -185,7 +206,7 @@
       if (mainEl && mainEl.clientWidth >= 20) {
         await setViewport(s.id, mainEl.clientWidth, mainEl.clientHeight);
       }
-      await startScan(s.id, target);
+      await startScan(s.id, target, parseExcludes());
     } catch (e) {
       s.errorMsg = String(e);
     }
@@ -255,6 +276,37 @@
       active.fwdStack = [...active.fwdStack, ...active.navStack.slice(i + 1).reverse()];
       active.navStack = active.navStack.slice(0, i + 1);
       if (active.scanning) void setPreviewRoot(active.id, currentRootId);
+    }
+  }
+
+  // ---------- 最大文件面板 ----------
+
+  async function refreshTopFilesFor(s: SessionState): Promise<void> {
+    if (!s.topOpen) return;
+    try {
+      s.topFiles = await largestFiles(s.id, 100);
+    } catch (e) {
+      console.error(e);
+      s.topFiles = [];
+    }
+  }
+
+  async function toggleTop(): Promise<void> {
+    active.topOpen = !active.topOpen;
+    if (active.topOpen) await refreshTopFilesFor(active);
+  }
+
+  /** 从面板定位文件：进入它所在的目录，画布里即可看到该方块 */
+  async function locateFile(f: FileEntry): Promise<void> {
+    try {
+      const chain = await nodeAncestors(active.id, f.id);
+      const parents = chain.slice(0, -1);
+      if (parents.length === 0) return;
+      active.fwdStack = [];
+      active.navStack = parents;
+      if (active.scanning) void setPreviewRoot(active.id, parents[parents.length - 1].id);
+    } catch (e) {
+      console.error(e);
     }
   }
 
@@ -364,6 +416,7 @@
           s.scanRootId = e.data.rootId;
           s.label = labelOf(e.data.rootPath);
           s.navStack = [{ id: e.data.rootId, name: s.label }];
+          void refreshTopFilesFor(s);
         }
       } else {
         s.scanning = false;
@@ -403,6 +456,7 @@
     try {
       localStorage.setItem("dsniffer.preview", previewEnabled ? "1" : "0");
       localStorage.setItem("dsniffer.frameInterval", String(frameInterval));
+      localStorage.setItem("dsniffer.excludes", excludesText);
       saveAppearance(appearance);
       if (isTauri) await setFrameInterval(activeId, frameInterval);
     } catch (e) {
@@ -414,6 +468,7 @@
   function resetSettings(): void {
     previewEnabled = true;
     frameInterval = 200;
+    excludesText = DEFAULT_EXCLUDES;
     appearance = defaultAppearance();
     picking = -1;
     saveAppearance(appearance);
@@ -574,6 +629,15 @@
       <span class="depth-val">{active.depth}</span>
       <button onclick={depthUp} disabled={active.depth >= 8}>+</button>
     </span>
+    <button
+      class="toggle icon"
+      class:on={active.topOpen}
+      onclick={() => void toggleTop()}
+      disabled={currentRootId < 0}
+      title="最大文件 Top 100"
+    >
+      🏆
+    </button>
     <button onclick={() => (settingsOpen = true)} title="设置">⚙</button>
   </header>
 
@@ -656,6 +720,25 @@
         {/if}
       </div>
     {/if}
+
+    {#if active.topOpen && currentRootId >= 0}
+      <aside class="top-panel">
+        <div class="top-head">
+          <span>最大文件 Top 100</span>
+          <button onclick={() => (active.topOpen = false)} title="关闭">×</button>
+        </div>
+        <div class="top-list">
+          {#each active.topFiles as f (f.id)}
+            <button class="top-item" onclick={() => void locateFile(f)} title={f.path}>
+              <span class="top-name">{f.name}</span>
+              <span class="top-size">{fmtBytes(f.size)}</span>
+            </button>
+          {:else}
+            <p class="muted top-empty">扫描完成后显示最大的文件</p>
+          {/each}
+        </div>
+      </aside>
+    {/if}
   </main>
 
   <footer>
@@ -720,6 +803,20 @@
         onkeydown={(e) => e.stopPropagation()}
       >
         <h2>设置</h2>
+        <h3>扫描</h3>
+        <div class="set-row align-top">
+          <span>排除规则</span>
+          <textarea
+            class="excludes"
+            bind:value={excludesText}
+            rows="4"
+            spellcheck="false"
+            placeholder="每行一个名称或路径，如 node_modules"></textarea>
+        </div>
+        <p class="muted hint">
+          名称匹配任意层级（大小写不敏感）；含路径分隔符时按路径前缀匹配。下次扫描起生效。
+        </p>
+        <h3>显示</h3>
         <label class="set-row">
           <input type="checkbox" bind:checked={previewEnabled} />
           <span>实时预览（扫描进行时显示分块，关闭后等完成再显示）</span>

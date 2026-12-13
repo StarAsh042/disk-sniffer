@@ -11,6 +11,7 @@ use state::AppState;
 pub fn run() {
     let state = Arc::new(AppState::new());
     tauri::Builder::default()
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::list_drives,
@@ -29,6 +30,8 @@ pub fn run() {
             commands::mcp_status,
             commands::install_mcp_dsh,
             commands::mcp_skill_content,
+            commands::largest_files,
+            commands::node_ancestors,
         ])
         .run(tauri::generate_context!())
         .expect("Disk Sniffer 启动失败");

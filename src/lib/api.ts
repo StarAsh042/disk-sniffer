@@ -2,7 +2,7 @@
  * 后端调用封装：所有扫描相关命令按 sessionId 路由。
  * 浏览器（非 Tauri）环境自动切换到 Mock 实现。
  */
-import type { DriveInfo, McpSetup, McpStatusView, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary } from "./types";
+import type { DriveInfo, FileEntry, McpSetup, McpStatusView, NavEntry, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -45,8 +45,8 @@ export async function pickDirectory(): Promise<string | null> {
   return invoke<string | null>("pick_folder");
 }
 
-export function startScan(session: string, path: string): Promise<void> {
-  return invoke<void>("start_scan", { session, path });
+export function startScan(session: string, path: string, excludes: string[] = []): Promise<void> {
+  return invoke<void>("start_scan", { session, path, excludes });
 }
 
 export function cancelScan(session: string): Promise<void> {
@@ -91,6 +91,16 @@ export function layoutTree(
 
 export function nodePath(session: string, id: number): Promise<string> {
   return invoke<string>("node_path", { session, id });
+}
+
+/** 全树最大的文件（默认 100，上限 1000） */
+export function largestFiles(session: string, limit?: number): Promise<FileEntry[]> {
+  return invoke<FileEntry[]>("largest_files", { session, limit });
+}
+
+/** 从根到指定节点的祖先链（含自身） */
+export function nodeAncestors(session: string, id: number): Promise<NavEntry[]> {
+  return invoke<NavEntry[]>("node_ancestors", { session, id });
 }
 
 export function revealNode(session: string, id: number): Promise<void> {

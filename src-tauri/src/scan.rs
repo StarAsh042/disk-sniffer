@@ -227,37 +227,69 @@ fn flush_unaccessible(
     }
 }
 
+/// 扫描事件的接收端：GUI 把它转成 Tauri 事件，MCP 只更新内存状态。
+/// 由扫描线程调用，也可能被其他线程共享（MCP 服务读取进度），因此要求 Send + Sync。
+pub trait ScanSink: Send + Sync {
+    /// 是否需要实时预览帧。MCP 只要最终的树与进度，不必每帧计算矩形。
+    fn wants_frames(&self) -> bool {
+        true
+    }
+    fn on_frame(&self, frame: &ScanFramePayload);
+    fn on_progress(&self, progress: &ScanProgress);
+    fn on_complete(&self, summary: &ScanSummary);
+    fn on_error(&self, message: &str);
+}
+
+/// Tauri 实现：事件全局广播并携带 sessionId，前端各会话按标识过滤。
+struct TauriSink<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
+}
+
+impl<R: tauri::Runtime> ScanSink for TauriSink<R> {
+    fn on_frame(&self, frame: &ScanFramePayload) {
+        let _ = self.app.emit("scan-frame", frame.clone());
+    }
+    fn on_progress(&self, progress: &ScanProgress) {
+        let _ = self.app.emit("scan-progress", progress.clone());
+    }
+    fn on_complete(&self, summary: &ScanSummary) {
+        let _ = self.app.emit("scan-complete", summary.clone());
+    }
+    fn on_error(&self, message: &str) {
+        let _ = self.app.emit("scan-error", message.to_string());
+    }
+}
+
 /// 实时帧的发送端：帧只在扫描线程内计算（arena 由扫描线程独占），
-/// 这里集中读取视口、显示开关与预览根等共享设置。
-struct FrameSource<'a, R: tauri::Runtime> {
-    app: &'a tauri::AppHandle<R>,
+/// 这里集中读取视口、显示开关与预览根等共享设置，再交给 sink。
+struct FrameSource<'a> {
+    sink: &'a dyn ScanSink,
     session_id: &'a str,
     state: &'a SessionScanState,
     /// 所在卷已用空间快照：ETA 估算分母
     used_bytes: u64,
 }
 
-impl<R: tauri::Runtime> FrameSource<'_, R> {
+impl FrameSource<'_> {
     fn emit(&self, arena: &[Node], frame_index: u32, files: u64, dirs: u64, bytes: u64, current: &str) {
-        let (vw, vh) = *self.state.viewport.lock().unwrap_or_else(|e| e.into_inner());
-        // 预览根跟随前端导航：默认扫描根，可被 set_preview_root 切换
-        let proot = *self.state.preview_root.lock().unwrap_or_else(|e| e.into_inner());
-        let mut rects = layout::layout(
-            arena,
-            proot,
-            vw,
-            vh,
-            FRAME_MAX_DEPTH,
-            FRAME_MAX_RECTS,
-            self.state.show_free.load(Ordering::Relaxed),
-            self.state.show_unaccessible.load(Ordering::Relaxed),
-        );
-        for r in &mut rects {
-            r.provisional = true;
-        }
-        let _ = self.app.emit(
-            "scan-frame",
-            ScanFramePayload {
+        if self.sink.wants_frames() {
+            let (vw, vh) = *self.state.viewport.lock().unwrap_or_else(|e| e.into_inner());
+            // 预览根跟随前端导航：默认扫描根，可被 set_preview_root 切换
+            let proot = *self.state.preview_root.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rects = layout::layout(
+                arena,
+                proot,
+                vw,
+                vh,
+                FRAME_MAX_DEPTH,
+                FRAME_MAX_RECTS,
+                self.state.show_free.load(Ordering::Relaxed),
+                self.state.show_unaccessible.load(Ordering::Relaxed),
+            );
+            for r in &mut rects {
+                r.provisional = true;
+            }
+            self.sink.on_frame(&ScanFramePayload {
                 session_id: self.session_id.to_string(),
                 root_id: proot,
                 frame_index,
@@ -265,19 +297,16 @@ impl<R: tauri::Runtime> FrameSource<'_, R> {
                 width: vw,
                 height: vh,
                 used_bytes: self.used_bytes,
-            },
-        );
-        let _ = self.app.emit(
-            "scan-progress",
-            ScanProgress {
-                session_id: self.session_id.to_string(),
-                files,
-                dirs,
-                bytes,
-                used_bytes: self.used_bytes,
-                current: current.to_string(),
-            },
-        );
+            });
+        }
+        self.sink.on_progress(&ScanProgress {
+            session_id: self.session_id.to_string(),
+            files,
+            dirs,
+            bytes,
+            used_bytes: self.used_bytes,
+            current: current.to_string(),
+        });
     }
 }
 
@@ -300,11 +329,21 @@ pub fn run_scan<R: tauri::Runtime>(
     state: Arc<SessionScanState>,
     root_path: String,
 ) {
+    run_scan_with_sink(session_id, state, root_path, Arc::new(TauriSink { app }));
+}
+
+/// 与界面无关的扫描入口：事件交给 `sink`，供 MCP 等无 Tauri 的场景复用。
+pub fn run_scan_with_sink(
+    session_id: String,
+    state: Arc<SessionScanState>,
+    root_path: String,
+    sink: Arc<dyn ScanSink>,
+) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scan_inner(&app, &session_id, &state, &root_path)
+        scan_inner(sink.as_ref(), &session_id, &state, &root_path)
     }));
     if let Err(p) = result {
-        // scan_inner 异常退出：复位标志并通知前端（正常路径由 scan_inner 自行复位）
+        // scan_inner 异常退出：复位标志并通知接收端（正常路径由 scan_inner 自行复位）
         state.scanning.store(false, Ordering::SeqCst);
         state.paused.store(false, Ordering::SeqCst);
         let msg = if let Some(s) = p.downcast_ref::<&str>() {
@@ -314,7 +353,7 @@ pub fn run_scan<R: tauri::Runtime>(
         } else {
             "unknown panic".to_string()
         };
-        let _ = app.emit("scan-error", format!("扫描线程异常退出：{msg}"));
+        sink.on_error(&format!("扫描线程异常退出：{msg}"));
     }
 }
 
@@ -904,8 +943,8 @@ mod tests {
     }
 }
 
-fn scan_inner<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+fn scan_inner(
+    sink: &dyn ScanSink,
     session_id: &str,
     state: &Arc<SessionScanState>,
     root_path: &str,
@@ -961,7 +1000,7 @@ fn scan_inner<R: tauri::Runtime>(
 
     let mut last_emit = Instant::now();
     let mut last_dir = root_path.to_string();
-    let src = FrameSource { app, session_id, state, used_bytes };
+    let src = FrameSource { sink, session_id, state, used_bytes };
 
     // 读目录时有个别条目读失败的父目录集合，出帧前补「不可访问」伪叶节点
     let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
@@ -1137,5 +1176,5 @@ fn scan_inner<R: tauri::Runtime>(
         };
         *state.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
     }
-    let _ = app.emit("scan-complete", summary);
+    sink.on_complete(&summary);
 }

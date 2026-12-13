@@ -19,6 +19,7 @@
 - ⏱ 扫描条显示预计剩余时间（按字节占比估算）
 - 📁 欢迎页「自定义…」：文件夹选择对话框，选定即扫描
 - 🕳️ 可显示「可用空间」与「不可访问空间」，扫描进行中即可切换；两类方块固定排在每层末尾，不抢普通条目的位置
+- 🤖 MCP 接入：内置 `disk-sniffer-mcp` 服务器，agent（DSH / Claude Desktop / Cursor）可直接查询扫描结果；设置页可复制接入指令、一键装进 DSH，并用指示灯查看连接状态
 - 🖥️ 原生窗口（Tauri 2 / WebView2），安装包体积小
 
 ## 架构
@@ -50,6 +51,34 @@ cargo test           # 布局/聚合算法单元测试（在 src-tauri 下执行
 ```
 
 依赖要求：Rust (MSVC toolchain) + Node.js ≥ 18 + WebView2（Win11 自带）。
+
+## MCP 接入
+
+安装包附带 `disk-sniffer-mcp.exe`（与主程序同目录）：只读 MCP stdio 服务器，提供
+`scan_directory`、`get_scan_status`、`get_summary`、`list_entries`、`find_files`、
+`get_largest_files` 六个工具。
+
+DSH（应用内设置页有「一键安装到 DSH」，会自动定位路径）：
+
+```bash
+dsh-panel mcp add --name disk-sniffer --stdio --command "C:\Program Files\Disk Sniffer\disk-sniffer-mcp.exe" --profile desktop
+```
+
+Claude Desktop（`%APPDATA%\Claude\claude_desktop_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "disk-sniffer": {
+      "command": "C:\\Program Files\\Disk Sniffer\\disk-sniffer-mcp.exe",
+      "args": []
+    }
+  }
+}
+```
+
+其它兼容 `mcpServers` 的客户端（Cursor 等）写法相同。服务器只返回元数据，不读文件内容、
+不写文件；数据不出本机。
 
 ## 图标
 

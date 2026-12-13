@@ -7,6 +7,22 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-13
+
+### Added
+- 🤖 **MCP Server**：新增 `disk-sniffer-mcp` 程序，让 DSH / Claude Desktop / Cursor 等 agent 直接查询磁盘分析结果（只读、数据不出本机）：
+  - 工具：`scan_directory`、`get_scan_status`、`get_summary`、`list_entries`、`find_files`、`get_largest_files`
+  - stdio 传输；可选根目录白名单（`mcp-roots.txt`）、响应条数上限、多会话隔离
+- 设置页「MCP 接入」：
+  - **连接指示灯**：MCP 服务器心跳（每 3 秒），已连接时显示握手客户端名称与版本
+  - **复制接入指令**、**接入指南**（DSH / Claude Desktop / Cursor / 通用 stdio）
+  - **一键安装到 DSH**（调用 `dsh-panel` 写入当前 profile）
+- 扫描管线抽出 `ScanSink` 接口：GUI 与 MCP 共用同一套扫描实现，MCP 不需要计算预览帧
+- 安装包同时附带 MCP 程序（与主程序同目录，一键安装直接可用）
+
+### Changed
+- 版本线进入 1.0：MCP 接入作为稳定的对外接口，后续功能在其上迭代
+
 ## [0.9.0] - 2026-12-13
 
 ### Changed

@@ -41,8 +41,12 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// `%APPDATA%\disk-sniffer`（取不到时退到临时目录）。
+/// `%APPDATA%\disk-sniffer`（可用 `DISK_SNIFFER_CONFIG_DIR` 覆盖，测试/便携安装用；
+/// 取不到时退到临时目录）。
 pub fn config_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("DISK_SNIFFER_CONFIG_DIR") {
+        return PathBuf::from(p);
+    }
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)

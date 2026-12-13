@@ -25,6 +25,9 @@ pub fn run() {
             commands::layout_tree,
             commands::node_path,
             commands::reveal_node,
+            commands::mcp_setup,
+            commands::mcp_status,
+            commands::install_mcp_dsh,
         ])
         .run(tauri::generate_context!())
         .expect("Disk Sniffer 启动失败");

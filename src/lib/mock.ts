@@ -529,6 +529,8 @@ interface Sim {
 }
 const sims = new Map<string, Sim>();
 const flags = new Map<string, { free: boolean; unacc: boolean }>();
+/** 浏览器里模拟「一键安装到 DSH」之后的状态（连接指示灯变绿） */
+let mockMcpInstalled = false;
 
 function ensureTimer(): void {
   if (!timer) timer = setInterval(mockTick, 110);
@@ -696,6 +698,29 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     case "reveal_node":
       console.warn("[mock] reveal_node", args.id);
       return null;
+    // ---------- MCP 接入（浏览器里模拟安装与连接指示灯） ----------
+    case "mcp_setup":
+      return {
+        serverPath: "C:\\Program Files\\Disk Sniffer\\disk-sniffer-mcp.exe",
+        dshCommand:
+          'dsh-panel mcp add --name disk-sniffer --stdio --command "C:\\Program Files\\Disk Sniffer\\disk-sniffer-mcp.exe" --profile desktop',
+        dshAvailable: true,
+        dshProfile: "desktop",
+      };
+    case "mcp_status":
+      return mockMcpInstalled
+        ? {
+            alive: true,
+            pid: 1234,
+            serverVersion: "mock",
+            clientName: "DSH Mock",
+            clientVersion: "0.2.3",
+            lastSeenMsAgo: 120,
+          }
+        : null;
+    case "install_mcp_dsh":
+      mockMcpInstalled = true;
+      return "（浏览器 Mock）已模拟写入 DSH 配置";
     default:
       throw new Error(`未知命令：${cmd}`);
   }

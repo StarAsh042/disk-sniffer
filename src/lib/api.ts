@@ -2,7 +2,7 @@
  * 后端调用封装：所有扫描相关命令按 sessionId 路由。
  * 浏览器（非 Tauri）环境自动切换到 Mock 实现。
  */
-import type { DriveInfo, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary } from "./types";
+import type { DriveInfo, McpSetup, McpStatusView, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -95,4 +95,21 @@ export function nodePath(session: string, id: number): Promise<string> {
 
 export function revealNode(session: string, id: number): Promise<void> {
   return invoke<void>("reveal_node", { session, id });
+}
+
+// ---------- MCP 接入 ----------
+
+/** MCP 程序路径、DSH 接入指令与 dsh-panel 可用性 */
+export function mcpSetup(): Promise<McpSetup> {
+  return invoke<McpSetup>("mcp_setup");
+}
+
+/** 读取 MCP 服务器心跳；从未启动过返回 null */
+export function mcpStatus(): Promise<McpStatusView | null> {
+  return invoke<McpStatusView | null>("mcp_status");
+}
+
+/** 把 disk-sniffer MCP 写进 DSH 配置（调用 dsh-panel），返回命令输出 */
+export function installMcpDsh(profile?: string): Promise<string> {
+  return invoke<string>("install_mcp_dsh", { profile });
 }

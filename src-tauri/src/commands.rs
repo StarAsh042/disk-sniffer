@@ -11,6 +11,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::layout;
+use crate::mcp;
 use crate::scan;
 use crate::state::{AppState, Kind, Tree, SessionScanState};
 
@@ -224,6 +225,148 @@ pub async fn reveal_node(session: String, state: State<'_, Arc<AppState>>, id: u
     let path = path_of(&tree, id);
     open_in_explorer(&path, is_dir);
     Ok(())
+}
+
+// ---------- MCP 接入 ----------
+
+/// MCP 接入信息：MCP 程序路径、DSH 接入指令、dsh-panel 可用性。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSetup {
+    server_path: Option<String>,
+    dsh_command: String,
+    dsh_available: bool,
+    dsh_profile: String,
+}
+
+/// MCP 服务器心跳状态（设置页的连接指示灯）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpStatusView {
+    alive: bool,
+    pid: u32,
+    server_version: String,
+    client_name: Option<String>,
+    client_version: Option<String>,
+    last_seen_ms_ago: u64,
+}
+
+/// DSH profile：桌面端固定为 desktop。
+const DSH_PROFILE: &str = "desktop";
+
+/// 查找 disk-sniffer-mcp 可执行文件：
+/// 环境变量 `DISK_SNIFFER_MCP` → 主程序同目录 → 开发目录（target/debug|release）。
+fn mcp_server_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("DISK_SNIFFER_MCP").map(PathBuf::from) {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
+        let sibling = dir.join("disk-sniffer-mcp.exe");
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    let cwd = std::env::current_dir().ok()?;
+    for base in [cwd.clone(), cwd.join("src-tauri")] {
+        for profile in ["debug", "release"] {
+            let p = base.join("target").join(profile).join("disk-sniffer-mcp.exe");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn dsh_panel_available() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "where dsh-panel"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("sh")
+            .args(["-c", "command -v dsh-panel"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+}
+
+fn dsh_command_for(server: &str) -> String {
+    format!(
+        "dsh-panel mcp add --name disk-sniffer --stdio --command \"{server}\" --profile {DSH_PROFILE}"
+    )
+}
+
+/// 设置页打开时读取：MCP 程序在哪、可复制的接入指令、能否一键装进 DSH。
+#[tauri::command]
+pub async fn mcp_setup() -> McpSetup {
+    let server_path = mcp_server_path();
+    let server = server_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "disk-sniffer-mcp.exe".into());
+    McpSetup {
+        server_path: server_path.map(|p| p.to_string_lossy().into_owned()),
+        dsh_command: dsh_command_for(&server),
+        dsh_available: dsh_panel_available(),
+        dsh_profile: DSH_PROFILE.into(),
+    }
+}
+
+/// 读取 MCP 服务器心跳（从未启动过返回 null）。
+#[tauri::command]
+pub async fn mcp_status() -> Option<McpStatusView> {
+    let s = mcp::status::read_status()?;
+    Some(McpStatusView {
+        alive: mcp::status::is_alive(&s),
+        pid: s.pid,
+        server_version: s.server_version,
+        client_name: s.client.as_ref().map(|c| c.name.clone()),
+        client_version: s.client.as_ref().map(|c| c.version.clone()),
+        last_seen_ms_ago: mcp::status::now_ms().saturating_sub(s.last_seen),
+    })
+}
+
+/// 一键把 disk-sniffer MCP 写进 DSH 配置（调用 dsh-panel），返回命令输出。
+#[tauri::command]
+pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> {
+    let server = mcp_server_path().ok_or(
+        "找不到 disk-sniffer-mcp.exe，请先构建 MCP 程序（cargo build --bin disk-sniffer-mcp）",
+    )?;
+    let profile = profile
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| DSH_PROFILE.into());
+    let cmd = format!(
+        "dsh-panel mcp add --name disk-sniffer --stdio --command \"{}\" --profile {}",
+        server.to_string_lossy(),
+        profile
+    );
+    #[cfg(target_os = "windows")]
+    let output = std::process::Command::new("cmd").args(["/C", &cmd]).output();
+    #[cfg(not(target_os = "windows"))]
+    let output = std::process::Command::new("sh").args(["-c", &cmd]).output();
+    let output = output.map_err(|e| format!("无法运行 dsh-panel：{e}"))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    if output.status.success() {
+        Ok(if text.is_empty() { "已写入 DSH 配置".into() } else { text })
+    } else {
+        Err(format!("安装失败（{}）：{}", output.status, text))
+    }
 }
 
 fn current_tree(st: &Arc<SessionScanState>) -> Result<Tree, String> {

@@ -3,8 +3,11 @@
   import Treemap from "./lib/Treemap.svelte";
   import {
     cancelScan,
+    installMcpDsh,
     isTauri,
     listDrives,
+    mcpSetup,
+    mcpStatus,
     nodePath,
     onScanEvent,
     pickDirectory,
@@ -27,6 +30,8 @@
   } from "./lib/appearance";
   import type {
     DriveInfo,
+    McpSetup,
+    McpStatusView,
     RectNode,
     ScanFrame,
     ScanProgress,
@@ -57,6 +62,26 @@
   let mainEl = $state<HTMLElement>();
   // 设置对话框里正在展开方形选色器的文件类型行（-1 表示没有）
   let picking = $state(-1);
+  // MCP 接入：程序路径/指令、连接指示灯、指南展开状态
+  let mcp = $state<McpSetup | null>(null);
+  let mcpView = $state<McpStatusView | null>(null);
+  let mcpGuideOpen = $state(false);
+  let mcpMsg = $state("");
+  let mcpInstalling = $state(false);
+  const mcpStatusText = $derived(
+    mcpView?.alive
+      ? `已连接 · ${mcpView.clientName ?? "MCP 客户端"}${mcpView.clientVersion ? ` ${mcpView.clientVersion}` : ""}`
+      : mcpView
+        ? `未连接（上次心跳 ${Math.max(1, Math.round(mcpView.lastSeenMsAgo / 1000))} 秒前）`
+        : "未连接",
+  );
+  const mcpJson = $derived(
+    JSON.stringify(
+      { mcpServers: { "disk-sniffer": { command: mcp?.serverPath ?? "disk-sniffer-mcp.exe", args: [] } } },
+      null,
+      2,
+    ),
+  );
 
   const active = $derived(sessions.find((s) => s.id === activeId) ?? sessions[0]);
   const currentRootId = $derived(
@@ -405,6 +430,65 @@
     if (picking === i) picking = -1;
     else if (picking > i) picking -= 1;
   }
+
+  // ---------- MCP 接入 ----------
+
+  async function refreshMcpStatus(): Promise<void> {
+    try {
+      mcpView = await mcpStatus();
+    } catch {
+      mcpView = null;
+    }
+  }
+
+  async function copyText(text: string, okMsg: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      mcpMsg = okMsg;
+      return;
+    } catch {
+      // 剪贴板 API 不可用（窗口未聚焦 / 旧环境）时退回 execCommand
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      mcpMsg = ok ? okMsg : "复制失败：剪贴板不可用";
+    } catch (e) {
+      mcpMsg = `复制失败：${String(e)}`;
+    }
+  }
+
+  async function installToDsh(): Promise<void> {
+    if (mcpInstalling) return;
+    mcpInstalling = true;
+    mcpMsg = "";
+    try {
+      mcpMsg = await installMcpDsh(mcp?.dshProfile);
+      await refreshMcpStatus();
+    } catch (e) {
+      mcpMsg = String(e);
+    } finally {
+      mcpInstalling = false;
+    }
+  }
+
+  // 设置打开时加载 MCP 接入信息，并每 2 秒刷新连接指示灯
+  $effect(() => {
+    if (!settingsOpen) return;
+    mcpMsg = "";
+    void mcpSetup()
+      .then((s) => (mcp = s))
+      .catch((e) => (mcpMsg = String(e)));
+    void refreshMcpStatus();
+    const timer = setInterval(() => void refreshMcpStatus(), 2000);
+    return () => clearInterval(timer);
+  });
 </script>
 
 <svelte:window onkeydown={onKeydown} oncontextmenu={(e) => e.preventDefault()} />
@@ -691,6 +775,57 @@
           {/each}
         </div>
         <button class="type-add" onclick={addType}>＋ 添加类型</button>
+
+        <h3>MCP 接入</h3>
+        <p class="muted hint">
+          让 DSH / Claude Desktop / Cursor 等 agent 直接查询磁盘占用（只读，数据不出本机）。
+        </p>
+        <div class="mcp-row">
+          <span class="mcp-light" class:on={mcpView?.alive} class:warn={mcpView && !mcpView.alive}></span>
+          <span class="mcp-state">{mcpStatusText}</span>
+          <span class="flex-spacer"></span>
+          <button onclick={() => copyText(mcp?.dshCommand ?? "", "DSH 接入指令已复制")} disabled={!mcp}>
+            复制接入指令
+          </button>
+          <button class="primary" onclick={installToDsh} disabled={!mcp?.dshAvailable || mcpInstalling}>
+            {mcpInstalling ? "安装中…" : "一键安装到 DSH"}
+          </button>
+          <button onclick={() => (mcpGuideOpen = !mcpGuideOpen)}>
+            {mcpGuideOpen ? "收起指南" : "接入指南"}
+          </button>
+        </div>
+        {#if mcp && !mcp.dshAvailable}
+          <p class="muted hint">未找到 dsh-panel：可复制接入指令到终端手动安装。</p>
+        {/if}
+        {#if mcpMsg}
+          <p class="mcp-msg">{mcpMsg}</p>
+        {/if}
+        {#if mcpGuideOpen}
+          <div class="mcp-guide">
+            <h4>DSH</h4>
+            <p>
+              点「一键安装到 DSH」写入 <code>{mcp?.dshProfile}</code> profile，或在终端执行：
+            </p>
+            <pre>{mcp?.dshCommand}</pre>
+            <p class="muted">装好后新开 DSH 会话即可看到 mcp__disk-sniffer__* 工具；网关在线时会热加载。</p>
+
+            <h4>Claude Desktop</h4>
+            <p>编辑 <code>%APPDATA%\Claude\claude_desktop_config.json</code>，加入：</p>
+            <pre>{mcpJson}</pre>
+            <p><button onclick={() => copyText(mcpJson, "JSON 配置已复制")}>复制 JSON</button></p>
+
+            <h4>Cursor / 其它兼容 mcpServers 的客户端</h4>
+            <p>
+              把上面的 JSON 写进 <code>%USERPROFILE%\.cursor\mcp.json</code>（或对应客户端的配置文件）。
+            </p>
+
+            <h4>通用 stdio</h4>
+            <p>
+              命令：<code>{mcp?.serverPath ?? "disk-sniffer-mcp.exe"}</code>，参数：无。
+            </p>
+          </div>
+        {/if}
+
         <div class="set-actions">
           <button onclick={resetSettings}>恢复默认</button>
           <span class="flex-spacer"></span>

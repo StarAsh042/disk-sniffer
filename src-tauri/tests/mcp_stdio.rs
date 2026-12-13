@@ -10,11 +10,13 @@ struct Client {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    config_dir: std::path::PathBuf,
 }
 
 impl Client {
-    fn start() -> Self {
+    fn start(config_dir: &std::path::Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_disk-sniffer-mcp"))
+            .env("DISK_SNIFFER_CONFIG_DIR", config_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -22,7 +24,7 @@ impl Client {
             .expect("启动 MCP 服务器");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Self { child, stdin, stdout }
+        Self { child, stdin, stdout, config_dir: config_dir.to_path_buf() }
     }
 
     fn send(&mut self, msg: Value) {
@@ -53,7 +55,9 @@ impl Drop for Client {
 
 #[test]
 fn stdio_handshake_lists_and_calls_tools() {
-    let mut c = Client::start();
+    let config_dir = std::env::temp_dir().join("disk-sniffer-mcp-stdio-config");
+    let _ = std::fs::remove_dir_all(&config_dir);
+    let mut c = Client::start(&config_dir);
 
     c.send(json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -123,5 +127,23 @@ fn stdio_handshake_lists_and_calls_tools() {
     let err = c.response(5);
     assert_eq!(err["result"]["isError"], true, "未知会话应返回工具错误: {err}");
 
+    // 连接指示灯的数据源：状态心跳文件应存在、新鲜，并记录握手客户端
+    let status_file = c.config_dir.join("mcp-status.json");
+    let mut status: Option<Value> = None;
+    for _ in 0..40 {
+        status = std::fs::read_to_string(&status_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        if status.as_ref().is_some_and(|s| s["client"]["name"] == "mcp-test") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let status = status.expect("MCP 状态心跳文件应存在");
+    assert_eq!(status["client"]["name"], "mcp-test", "应记录握手客户端: {status}");
+    assert_eq!(status["client"]["version"], "0.1");
+    assert!(status["lastSeen"].as_u64().unwrap() > 0);
+
     let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&config_dir);
 }

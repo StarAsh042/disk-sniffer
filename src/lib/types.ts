@@ -100,3 +100,26 @@ export type SessionState = {
   /** 扫描根是否为卷根（决定可用空间开关是否可用） */
   rootIsVolume: boolean;
 };
+
+/** MCP 接入所需的路径与指令（设置页展示用） */
+export interface McpSetup {
+  /** disk-sniffer-mcp.exe 的路径；找不到时为 null */
+  serverPath: string | null;
+  /** 可直接粘贴的 DSH 接入指令 */
+  dshCommand: string;
+  /** 本机是否找到 dsh-panel */
+  dshAvailable: boolean;
+  /** 一键安装写入的 DSH profile */
+  dshProfile: string;
+}
+
+/** MCP 服务器心跳状态（连接指示灯） */
+export interface McpStatusView {
+  alive: boolean;
+  pid: number;
+  serverVersion: string;
+  clientName: string | null;
+  clientVersion: string | null;
+  /** 距离最后一次心跳的毫秒数 */
+  lastSeenMsAgo: number;
+}

@@ -751,6 +751,7 @@
         <p class="muted hint">
           名称匹配任意层级（大小写不敏感）；含路径分隔符时按路径前缀匹配。下次扫描起生效。
         </p>
+        <h3>显示</h3>
         <label class="set-row">
           <input type="checkbox" bind:checked={previewEnabled} />
           <span>实时预览（扫描进行时显示分块，关闭后等完成再显示）</span>

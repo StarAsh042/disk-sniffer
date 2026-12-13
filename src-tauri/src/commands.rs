@@ -303,12 +303,29 @@ struct DshPanel {
     on_path: bool,
 }
 
+/// 运行外部命令用的 shell：Windows 上是 `cmd`，并隐藏控制台窗口
+/// （GUI 程序里不隐藏的话，设置页一打开就会闪一下黑框）。
+#[cfg(target_os = "windows")]
+fn shell() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    /// CreateProcess 的 CREATE_NO_WINDOW
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut c = std::process::Command::new("cmd");
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shell() -> std::process::Command {
+    std::process::Command::new("sh")
+}
+
 /// 解析 dsh-panel：PATH 优先（`where` / `command -v`），
 /// 其次 npm 全局目录（DSH 宿主启动时会写 shim，新机器上常常还没进 PATH）。
 fn dsh_panel() -> Option<DshPanel> {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(out) = std::process::Command::new("cmd").args(["/C", "where dsh-panel"]).output() {
+        if let Ok(out) = shell().args(["/C", "where dsh-panel"]).output() {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 let lines: Vec<PathBuf> = text
@@ -339,10 +356,7 @@ fn dsh_panel() -> Option<DshPanel> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let out = std::process::Command::new("sh")
-            .args(["-c", "command -v dsh-panel"])
-            .output()
-            .ok()?;
+        let out = shell().args(["-c", "command -v dsh-panel"]).output().ok()?;
         if !out.status.success() {
             return None;
         }
@@ -419,7 +433,7 @@ fn run_dsh_panel(cmd: &str, panel_dir: Option<&Path>) -> Result<std::process::Ou
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let mut c = std::process::Command::new("cmd");
+        let mut c = shell();
         // 把 dsh-panel 所在目录放进 PATH：新机器上它可能还没进用户 PATH
         if let Some(dir) = panel_dir {
             let old = std::env::var_os("PATH").unwrap_or_default();
@@ -437,7 +451,7 @@ fn run_dsh_panel(cmd: &str, panel_dir: Option<&Path>) -> Result<std::process::Ou
     #[cfg(not(target_os = "windows"))]
     {
         let _ = panel_dir;
-        std::process::Command::new("sh")
+        shell()
             .args(["-c", cmd])
             .output()
             .map_err(|e| format!("无法运行 dsh-panel：{e}"))

@@ -59,6 +59,22 @@
   let previewEnabled = $state(true);
   let frameInterval = $state(200);
   let appearance = $state<Appearance>(loadAppearance());
+  // 扫描排除规则（全局）：名称匹配任意层级，或按路径前缀；每行/逗号分隔
+  const DEFAULT_EXCLUDES = "node_modules\ntarget\n.git\n$Recycle.Bin\nSystem Volume Information";
+  function loadExcludes(): string {
+    try {
+      return localStorage.getItem("dsniffer.excludes") ?? DEFAULT_EXCLUDES;
+    } catch {
+      return DEFAULT_EXCLUDES;
+    }
+  }
+  let excludesText = $state(loadExcludes());
+  function parseExcludes(): string[] {
+    return excludesText
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
   // 内容区（实时预览的视口）：开始扫描前把它的尺寸同步给后端
   let mainEl = $state<HTMLElement>();
   // 设置对话框里正在展开方形选色器的文件类型行（-1 表示没有）
@@ -185,7 +201,7 @@
       if (mainEl && mainEl.clientWidth >= 20) {
         await setViewport(s.id, mainEl.clientWidth, mainEl.clientHeight);
       }
-      await startScan(s.id, target);
+      await startScan(s.id, target, parseExcludes());
     } catch (e) {
       s.errorMsg = String(e);
     }
@@ -403,6 +419,7 @@
     try {
       localStorage.setItem("dsniffer.preview", previewEnabled ? "1" : "0");
       localStorage.setItem("dsniffer.frameInterval", String(frameInterval));
+      localStorage.setItem("dsniffer.excludes", excludesText);
       saveAppearance(appearance);
       if (isTauri) await setFrameInterval(activeId, frameInterval);
     } catch (e) {
@@ -414,6 +431,7 @@
   function resetSettings(): void {
     previewEnabled = true;
     frameInterval = 200;
+    excludesText = DEFAULT_EXCLUDES;
     appearance = defaultAppearance();
     picking = -1;
     saveAppearance(appearance);
@@ -720,6 +738,19 @@
         onkeydown={(e) => e.stopPropagation()}
       >
         <h2>设置</h2>
+        <h3>扫描</h3>
+        <div class="set-row align-top">
+          <span>排除规则</span>
+          <textarea
+            class="excludes"
+            bind:value={excludesText}
+            rows="4"
+            spellcheck="false"
+            placeholder="每行一个名称或路径，如 node_modules"></textarea>
+        </div>
+        <p class="muted hint">
+          名称匹配任意层级（大小写不敏感）；含路径分隔符时按路径前缀匹配。下次扫描起生效。
+        </p>
         <label class="set-row">
           <input type="checkbox" bind:checked={previewEnabled} />
           <span>实时预览（扫描进行时显示分块，关闭后等完成再显示）</span>

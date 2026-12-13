@@ -114,6 +114,7 @@ fn ensure_dir(path: &Path, arena: &mut Vec<Node>, dir_index: &mut HashMap<PathBu
 fn prelist_root(
     root: &Path,
     root_id: u32,
+    excludes: &[String],
     arena: &mut Vec<Node>,
     dir_index: &mut HashMap<PathBuf, u32>,
     files: &AtomicU64,
@@ -138,6 +139,9 @@ fn prelist_root(
             }
         };
         let path = entry.path();
+        if is_excluded(&path, excludes) {
+            continue;
+        }
         let Ok(md) = std::fs::symlink_metadata(&path) else {
             errors.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -319,6 +323,32 @@ fn display_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
+/// 命中排除规则：条目名（任意层级）或路径前缀，大小写不敏感。
+/// 规则里带路径分隔符 / 盘符时按路径前缀匹配，否则按任意一级的名称匹配。
+fn is_excluded(path: &Path, excludes: &[String]) -> bool {
+    if excludes.is_empty() {
+        return false;
+    }
+    let path_str = path.to_string_lossy().to_lowercase();
+    let components: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    excludes.iter().any(|raw| {
+        let pat = raw.trim().trim_end_matches(['\\', '/']).to_lowercase();
+        if pat.is_empty() {
+            return false;
+        }
+        if pat.contains('\\') || pat.contains('/') || pat.contains(':') {
+            path_str == pat
+                || path_str.starts_with(&format!("{pat}\\"))
+                || path_str.starts_with(&format!("{pat}/"))
+        } else {
+            components.iter().any(|c| c == &pat)
+        }
+    })
 }
 
 /// 扫描入口（运行在独立线程）。泛型化运行时以便集成测试使用 mock 运行时；
@@ -887,6 +917,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 排除规则：命中的目录不计数、不进入树，其余照常。
+    #[test]
+    fn excluded_entries_are_skipped() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let root = std::env::temp_dir().join("disk-sniffer-exclude-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("keep-dir")).unwrap();
+        std::fs::create_dir_all(root.join("skip-me").join("sub")).unwrap();
+        std::fs::write(root.join("keep.bin"), vec![0u8; 1000]).unwrap();
+        std::fs::write(root.join("keep-dir").join("c.bin"), vec![0u8; 500]).unwrap();
+        std::fs::write(root.join("skip-me").join("a.bin"), vec![0u8; 2000]).unwrap();
+        std::fs::write(root.join("skip-me").join("sub").join("b.bin"), vec![0u8; 3000]).unwrap();
+
+        let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
+        let sm = summaries.clone();
+        handle.listen_any("scan-complete", move |ev| {
+            if let Ok(s) = serde_json::from_str::<ScanSummary>(ev.payload()) {
+                sm.lock().unwrap().push(s);
+            }
+        });
+
+        let st = Arc::new(SessionScanState::new());
+        st.frame_interval_ms.store(0, Ordering::SeqCst);
+        *st.excludes.lock().unwrap() = vec!["skip-me".into()];
+        run_scan(handle, "test".into(), st.clone(), root.to_string_lossy().into_owned());
+
+        let s = summaries.lock().unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].files, 2, "只应统计未排除的文件");
+        assert_eq!(s[0].total_size, 1500);
+        let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
+        assert!(
+            tree.arena.iter().all(|n| n.name != "skip-me"),
+            "排除的目录不应进入树"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 排除规则按名称（任意层级）或路径前缀匹配，大小写不敏感。
+    #[test]
+    fn exclusion_matches_names_and_prefixes() {
+        let ex = vec!["node_modules".to_string(), "D:\\Backup".to_string()];
+        assert!(is_excluded(Path::new("C:\\a\\node_modules"), &ex));
+        assert!(is_excluded(Path::new("C:\\a\\Node_Modules\\x"), &ex));
+        assert!(is_excluded(Path::new("D:\\backup\\2026"), &ex));
+        assert!(!is_excluded(Path::new("D:\\backup-old"), &ex));
+        assert!(!is_excluded(Path::new("C:\\a\\src"), &ex));
+        assert!(!is_excluded(Path::new("C:\\a"), &[]));
+    }
+
     /// 多会话隔离：两个会话并行扫描互不串扰（事件携带 sessionId）。
     #[test]
     fn two_windows_scan_independently() {
@@ -1005,11 +1087,20 @@ fn scan_inner(
     // 读目录时有个别条目读失败的父目录集合，出帧前补「不可访问」伪叶节点
     let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
     let fd = failed_dirs.clone();
+    // 排除规则在本轮扫描内固定（开始扫描前由命令写入会话状态）
+    let excludes: Arc<Vec<String>> = Arc::new(
+        state
+            .excludes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+    );
+    let ex = excludes.clone();
     let walk = jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
         // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
-        // 读失败的条目丢弃并登记其父目录
+        // 命中排除规则的条目不计数也不深入；读失败的条目丢弃并登记其父目录
         children.retain(|e| match e {
-            Ok(de) => !de.file_type().is_symlink(),
+            Ok(de) => !de.file_type().is_symlink() && !is_excluded(&de.path(), &ex),
             Err(_) => {
                 if let Ok(mut set) = fd.lock() {
                     set.insert(path.to_path_buf());
@@ -1023,6 +1114,7 @@ fn scan_inner(
     let mut listed_files = prelist_root(
         &root,
         root_id,
+        &excludes,
         &mut arena,
         &mut dir_index,
         &files,

@@ -45,8 +45,8 @@ export async function pickDirectory(): Promise<string | null> {
   return invoke<string | null>("pick_folder");
 }
 
-export function startScan(session: string, path: string): Promise<void> {
-  return invoke<void>("start_scan", { session, path });
+export function startScan(session: string, path: string, excludes: string[] = []): Promise<void> {
+  return invoke<void>("start_scan", { session, path, excludes });
 }
 
 export function cancelScan(session: string): Promise<void> {

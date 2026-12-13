@@ -335,6 +335,30 @@ pub async fn mcp_status() -> Option<McpStatusView> {
     })
 }
 
+/// 运行 dsh-panel 命令。
+///
+/// Windows 上必须把整条命令作为**原始参数**交给 cmd：Rust 默认会把参数里的
+/// 引号转义成 `\"`，而 cmd 不认这种转义，含空格的路径（`C:\Program Files\…`）
+/// 会被拆成多个参数，写进 DSH 配置的就是半截路径。
+fn run_dsh_panel(cmd: &str) -> Result<std::process::Output, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .raw_arg(cmd)
+            .output()
+            .map_err(|e| format!("无法运行 dsh-panel：{e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("sh")
+            .args(["-c", cmd])
+            .output()
+            .map_err(|e| format!("无法运行 dsh-panel：{e}"))
+    }
+}
+
 /// 一键把 disk-sniffer MCP 写进 DSH 配置（调用 dsh-panel），返回命令输出。
 #[tauri::command]
 pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> {
@@ -344,16 +368,16 @@ pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> 
     let profile = profile
         .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| DSH_PROFILE.into());
+    // 先移除同名旧条目（失败无所谓：本来就没有）：上次安装若留下损坏配置，点击即修复
+    let _ = run_dsh_panel(&format!(
+        "dsh-panel mcp remove disk-sniffer --profile {profile} --yes"
+    ));
     let cmd = format!(
         "dsh-panel mcp add --name disk-sniffer --stdio --command \"{}\" --profile {}",
         server.to_string_lossy(),
         profile
     );
-    #[cfg(target_os = "windows")]
-    let output = std::process::Command::new("cmd").args(["/C", &cmd]).output();
-    #[cfg(not(target_os = "windows"))]
-    let output = std::process::Command::new("sh").args(["-c", &cmd]).output();
-    let output = output.map_err(|e| format!("无法运行 dsh-panel：{e}"))?;
+    let output = run_dsh_panel(&cmd)?;
     let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !err.is_empty() {
@@ -430,5 +454,49 @@ fn open_in_explorer(path: &str, is_dir: bool) {
                 .unwrap_or_else(|| path.to_string())
         };
         let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：含空格的路径必须完整写进 DSH 配置。
+    /// 曾因 Rust 对引号的 `\"` 转义（cmd 不认）被截成 `"C:\Program`，DSH 连接失败。
+    /// 未安装 dsh-panel 时跳过；只写临时 DSH_HOME，不碰真实配置。
+    #[test]
+    fn dsh_install_keeps_paths_with_spaces() {
+        if !dsh_panel_available() {
+            return;
+        }
+        let home = std::env::temp_dir().join("disk-sniffer-dsh-probe");
+        let _ = std::fs::remove_dir_all(&home);
+        let profile = home.join("profiles").join("test");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("package.json"), "{}").unwrap();
+        std::fs::write(profile.join("cordis.patch.yml"), "[]").unwrap();
+
+        let old = std::env::var_os("DSH_HOME");
+        std::env::set_var("DSH_HOME", &home);
+        let out = run_dsh_panel(
+            "dsh-panel mcp add --name probe --stdio --command \"C:\\Program Files\\Probe\\probe.exe\" --profile test",
+        );
+        match old {
+            Some(v) => std::env::set_var("DSH_HOME", v),
+            None => std::env::remove_var("DSH_HOME"),
+        }
+
+        let out = out.expect("应能运行 dsh-panel");
+        assert!(
+            out.status.success(),
+            "dsh-panel 失败: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let cfg = std::fs::read_to_string(profile.join("cordis.patch.yml")).unwrap();
+        assert!(
+            cfg.contains("C:\\Program Files\\Probe\\probe.exe"),
+            "含空格的路径被截断: {cfg}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

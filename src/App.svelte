@@ -4,7 +4,6 @@
   import {
     cancelScan,
     installMcpDsh,
-    installSkillDsh,
     isTauri,
     listDrives,
     mcpSetup,
@@ -480,20 +479,20 @@
     }
   }
 
-  async function copySkill(): Promise<void> {
+  /** 复制接入包：MCP 接入指令 + 配套 Skill 原文 */
+  async function copyAccessBundle(): Promise<void> {
     try {
-      await copyText(await mcpSkillContent(), "Skill 已复制");
+      const skill = await mcpSkillContent();
+      const text = [
+        "# Disk Sniffer MCP 接入（DSH）",
+        mcp?.dshCommand ?? "",
+        "",
+        "# 配套 Skill：保存到 %USERPROFILE%\\.dsh\\skills\\disk-sniffer\\SKILL.md",
+        skill,
+      ].join("\n");
+      await copyText(text, "接入指令与 Skill 已复制");
     } catch (e) {
       mcpMsg = `复制失败：${String(e)}`;
-    }
-  }
-
-  async function installSkill(): Promise<void> {
-    try {
-      const path = await installSkillDsh();
-      mcpMsg = `Skill 已安装：${path}`;
-    } catch (e) {
-      mcpMsg = String(e);
     }
   }
 
@@ -803,21 +802,13 @@
           <span class="mcp-light" class:on={mcpView?.alive} class:warn={mcpView && !mcpView.alive}></span>
           <span class="mcp-state">{mcpStatusText}</span>
           <span class="flex-spacer"></span>
-          <button onclick={() => copyText(mcp?.dshCommand ?? "", "DSH 接入指令已复制")} disabled={!mcp}>
-            复制接入指令
-          </button>
+          <button onclick={copyAccessBundle} disabled={!mcp}>复制接入指令</button>
           <button class="primary" onclick={installToDsh} disabled={!mcp?.dshAvailable || mcpInstalling}>
             {mcpInstalling ? "安装中…" : "一键安装到 DSH"}
           </button>
           <button onclick={() => (mcpGuideOpen = !mcpGuideOpen)}>
             {mcpGuideOpen ? "收起指南" : "接入指南"}
           </button>
-        </div>
-        <div class="mcp-row">
-          <span class="mcp-state">配套 Skill：让 agent 知道何时、如何使用这些工具</span>
-          <span class="flex-spacer"></span>
-          <button onclick={copySkill} disabled={!mcp}>复制 Skill</button>
-          <button onclick={installSkill} disabled={!mcp?.dshDetected}>安装 Skill 到 DSH</button>
         </div>
         {#if mcp && !mcp.dshDetected}
           <p class="muted hint">未检测到 DSH：请先安装并启动一次 DSH 桌面端。</p>
@@ -841,8 +832,9 @@
 
             <h4>配套 Skill</h4>
             <p>
-              Skill 会告诉 agent 何时使用这些工具、如何汇报结果。点「安装 Skill 到 DSH」写入
-              <code>~/.dsh/skills/disk-sniffer/SKILL.md</code>，或「复制 Skill」手动放到对应客户端的技能目录。
+              Skill 会告诉 agent 何时使用这些工具、如何汇报结果。「复制接入指令」会连同 Skill
+              原文一起复制；「一键安装到 DSH」会同时写入 MCP 配置与
+              <code>~/.dsh/skills/disk-sniffer/SKILL.md</code>。
             </p>
 
             <h4>Claude Desktop</h4>

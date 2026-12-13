@@ -721,11 +721,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
         : null;
     case "install_mcp_dsh":
       mockMcpInstalled = true;
-      return "（浏览器 Mock）已模拟写入 DSH 配置";
+      return "（浏览器 Mock）已模拟写入 DSH 配置\nSkill 已安装：C:\\Users\\Example\\.dsh\\skills\\disk-sniffer\\SKILL.md";
     case "mcp_skill_content":
       return "---\nname: disk-sniffer\ndescription: 磁盘空间分析（Mock）\n---\n\n# Disk Sniffer\n\n用 scan_directory 扫描，再用 get_summary / list_entries / find_files / get_largest_files 查询。\n";
-    case "install_skill_dsh":
-      return "C:\\Users\\Example\\.dsh\\skills\\disk-sniffer\\SKILL.md";
     default:
       throw new Error(`未知命令：${cmd}`);
   }

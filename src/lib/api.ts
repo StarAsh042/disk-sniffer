@@ -118,8 +118,3 @@ export function installMcpDsh(profile?: string): Promise<string> {
 export function mcpSkillContent(): Promise<string> {
   return invoke<string>("mcp_skill_content");
 }
-
-/** 把配套 Skill 装进 DSH 的全局技能目录，返回安装路径 */
-export function installSkillDsh(): Promise<string> {
-  return invoke<string>("install_skill_dsh");
-}

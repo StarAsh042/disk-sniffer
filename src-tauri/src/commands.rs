@@ -440,7 +440,7 @@ fn run_dsh_panel(cmd: &str, panel_dir: Option<&Path>) -> Result<std::process::Ou
     }
 }
 
-/// 一键把 disk-sniffer MCP 写进 DSH 配置（调用 dsh-panel），返回命令输出。
+/// 一键把 disk-sniffer MCP 与配套 Skill 写进 DSH，返回两边结果。
 #[tauri::command]
 pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> {
     let server = mcp_server_path().ok_or(
@@ -473,7 +473,12 @@ pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> 
         text.push_str(&err);
     }
     if output.status.success() {
-        Ok(if text.is_empty() { "已写入 DSH 配置".into() } else { text })
+        let mcp_msg = if text.is_empty() { "已写入 DSH 配置".to_string() } else { text };
+        // MCP 与 Skill 一起装：Skill 失败不掩盖 MCP 的成功，逐条报告
+        let skill_msg = install_skill_to_dsh()
+            .map(|p| format!("Skill 已安装：{p}"))
+            .unwrap_or_else(|e| format!("Skill 安装失败：{e}"));
+        Ok(format!("{mcp_msg}\n{skill_msg}"))
     } else {
         Err(format!("安装失败（{}）：{}", output.status, text))
     }
@@ -482,16 +487,10 @@ pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> 
 /// 内置的 disk-sniffer Skill（随程序嵌入，不依赖安装目录里的文件）。
 const DISK_SNIFFER_SKILL: &str = include_str!("../../skills/disk-sniffer/SKILL.md");
 
-/// 配套 Skill 的原文（设置页「复制 Skill」用）。
+/// 配套 Skill 的原文（设置页「复制接入指令」用）。
 #[tauri::command]
 pub async fn mcp_skill_content() -> String {
     DISK_SNIFFER_SKILL.into()
-}
-
-/// 把配套 Skill 安装到 DSH 的全局技能目录（`~/.dsh/skills/disk-sniffer/SKILL.md`）。
-#[tauri::command]
-pub async fn install_skill_dsh() -> Result<String, String> {
-    install_skill_to_dsh()
 }
 
 fn install_skill_to_dsh() -> Result<String, String> {

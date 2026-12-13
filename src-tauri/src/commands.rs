@@ -509,6 +509,83 @@ fn install_skill_to_dsh() -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+// ---------- 最大文件面板 ----------
+
+/// 最大文件列表的一行。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    id: u32,
+    name: String,
+    path: String,
+    size: u64,
+    parent_id: u32,
+}
+
+/// 导航链的一节。
+#[derive(Serialize)]
+pub struct NavEntry {
+    id: u32,
+    name: String,
+}
+
+/// 全树最大的文件（默认 100，上限 1000）。
+#[tauri::command]
+pub async fn largest_files(
+    session: String,
+    state: State<'_, Arc<AppState>>,
+    limit: Option<usize>,
+) -> Result<Vec<FileEntry>, String> {
+    let st = st_of(&state, &session);
+    let tree = current_tree(&st)?;
+    let limit = limit.unwrap_or(100).clamp(1, 1000);
+    let mut files: Vec<(u32, u64)> = tree
+        .arena
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == Kind::File)
+        .map(|(i, n)| (i as u32, n.size))
+        .collect();
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.truncate(limit);
+    Ok(files
+        .into_iter()
+        .map(|(id, size)| {
+            let n = &tree.arena[id as usize];
+            FileEntry {
+                id,
+                name: n.name.clone(),
+                path: path_of(&tree, id),
+                size,
+                parent_id: n.parent.unwrap_or(tree.root),
+            }
+        })
+        .collect())
+}
+
+/// 从根到指定节点（含自身）的祖先链，用于从最大文件面板定位。
+#[tauri::command]
+pub async fn node_ancestors(
+    session: String,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<Vec<NavEntry>, String> {
+    let st = st_of(&state, &session);
+    let tree = current_tree(&st)?;
+    if id as usize >= tree.arena.len() {
+        return Err(format!("无效的节点 id：{id}"));
+    }
+    let mut chain = Vec::new();
+    let mut cur = Some(id);
+    while let Some(c) = cur {
+        let n = &tree.arena[c as usize];
+        chain.push(NavEntry { id: c, name: n.name.clone() });
+        cur = n.parent;
+    }
+    chain.reverse();
+    Ok(chain)
+}
+
 fn current_tree(st: &Arc<SessionScanState>) -> Result<Tree, String> {
     st.tree
         .lock()

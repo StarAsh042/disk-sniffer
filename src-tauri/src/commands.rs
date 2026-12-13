@@ -3,7 +3,7 @@
 //! 所有与扫描状态相关的命令都按前端传入的 sessionId 路由，
 //! 支持多标签并行扫描、互不干扰。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -229,13 +229,16 @@ pub async fn reveal_node(session: String, state: State<'_, Arc<AppState>>, id: u
 
 // ---------- MCP 接入 ----------
 
-/// MCP 接入信息：MCP 程序路径、DSH 接入指令、dsh-panel 可用性。
+/// MCP 接入信息：MCP 程序路径、DSH 接入指令与检测结果。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpSetup {
     server_path: Option<String>,
     dsh_command: String,
+    /// dsh-panel 可用（可以一键安装 MCP / Skill）
     dsh_available: bool,
+    /// 检测到 DSH（dsh-panel 或 ~/.dsh 任一存在）
+    dsh_detected: bool,
     dsh_profile: String,
 }
 
@@ -280,28 +283,93 @@ fn mcp_server_path() -> Option<PathBuf> {
     None
 }
 
-fn dsh_panel_available() -> bool {
+/// DSH 主目录：`$DSH_HOME` 或 `%USERPROFILE%\.dsh`。
+fn dsh_home() -> PathBuf {
+    if let Some(h) = std::env::var_os("DSH_HOME") {
+        return PathBuf::from(h);
+    }
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".dsh")
+}
+
+/// 找到的 dsh-panel：路径 + 是否已在 PATH 上。
+struct DshPanel {
+    path: PathBuf,
+    on_path: bool,
+}
+
+/// 解析 dsh-panel：PATH 优先（`where` / `command -v`），
+/// 其次 npm 全局目录（DSH 宿主启动时会写 shim，新机器上常常还没进 PATH）。
+fn dsh_panel() -> Option<DshPanel> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "where dsh-panel"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        if let Ok(out) = std::process::Command::new("cmd").args(["/C", "where dsh-panel"]).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let lines: Vec<PathBuf> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                // where 会同时列出无扩展名的 sh 垫片与 .cmd；cmd 只能执行 .cmd
+                if let Some(p) = lines
+                    .iter()
+                    .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")))
+                {
+                    return Some(DshPanel { path: p.clone(), on_path: true });
+                }
+                if let Some(p) = lines.into_iter().next() {
+                    return Some(DshPanel { path: p, on_path: true });
+                }
+            }
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            let p = PathBuf::from(appdata).join("npm").join("dsh-panel.cmd");
+            if p.is_file() {
+                return Some(DshPanel { path: p, on_path: false });
+            }
+        }
+        None
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::process::Command::new("sh")
+        let out = std::process::Command::new("sh")
             .args(["-c", "command -v dsh-panel"])
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(DshPanel { path: PathBuf::from(s), on_path: true })
+        }
     }
 }
 
-fn dsh_command_for(server: &str) -> String {
+fn dsh_panel_available() -> bool {
+    dsh_panel().is_some()
+}
+
+fn dsh_command_for(server: &str, panel: Option<&DshPanel>) -> String {
+    let exe = match panel {
+        Some(p) if !p.on_path => {
+            let path = p.path.to_string_lossy();
+            if path.contains(' ') {
+                format!("\"{path}\"")
+            } else {
+                path.into_owned()
+            }
+        }
+        _ => "dsh-panel".into(),
+    };
     format!(
-        "dsh-panel mcp add --name disk-sniffer --stdio --command \"{server}\" --profile {DSH_PROFILE}"
+        "{exe} mcp add --name disk-sniffer --stdio --command \"{server}\" --profile {DSH_PROFILE}"
     )
 }
 
@@ -313,10 +381,13 @@ pub async fn mcp_setup() -> McpSetup {
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "disk-sniffer-mcp.exe".into());
+    let panel = dsh_panel();
+    let home = dsh_home();
     McpSetup {
         server_path: server_path.map(|p| p.to_string_lossy().into_owned()),
-        dsh_command: dsh_command_for(&server),
-        dsh_available: dsh_panel_available(),
+        dsh_command: dsh_command_for(&server, panel.as_ref()),
+        dsh_available: panel.is_some(),
+        dsh_detected: home.is_dir() || panel.is_some(),
         dsh_profile: DSH_PROFILE.into(),
     }
 }
@@ -340,18 +411,28 @@ pub async fn mcp_status() -> Option<McpStatusView> {
 /// Windows 上必须把整条命令作为**原始参数**交给 cmd：Rust 默认会把参数里的
 /// 引号转义成 `\"`，而 cmd 不认这种转义，含空格的路径（`C:\Program Files\…`）
 /// 会被拆成多个参数，写进 DSH 配置的就是半截路径。
-fn run_dsh_panel(cmd: &str) -> Result<std::process::Output, String> {
+fn run_dsh_panel(cmd: &str, panel_dir: Option<&Path>) -> Result<std::process::Output, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .arg("/C")
+        let mut c = std::process::Command::new("cmd");
+        // 把 dsh-panel 所在目录放进 PATH：新机器上它可能还没进用户 PATH
+        if let Some(dir) = panel_dir {
+            let old = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths = vec![dir.to_path_buf()];
+            paths.extend(std::env::split_paths(&old));
+            if let Ok(joined) = std::env::join_paths(paths) {
+                c.env("PATH", joined);
+            }
+        }
+        c.arg("/C")
             .raw_arg(cmd)
             .output()
             .map_err(|e| format!("无法运行 dsh-panel：{e}"))
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = panel_dir;
         std::process::Command::new("sh")
             .args(["-c", cmd])
             .output()
@@ -365,19 +446,24 @@ pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> 
     let server = mcp_server_path().ok_or(
         "找不到 disk-sniffer-mcp.exe，请先构建 MCP 程序（cargo build --bin disk-sniffer-mcp）",
     )?;
+    let panel = dsh_panel().ok_or(
+        "未检测到 dsh-panel：请先启动一次 DSH 桌面端，或把它的 npm 全局 bin 目录加入 PATH",
+    )?;
+    let panel_dir = panel.path.parent().map(Path::to_path_buf);
     let profile = profile
         .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| DSH_PROFILE.into());
     // 先移除同名旧条目（失败无所谓：本来就没有）：上次安装若留下损坏配置，点击即修复
-    let _ = run_dsh_panel(&format!(
-        "dsh-panel mcp remove disk-sniffer --profile {profile} --yes"
-    ));
+    let _ = run_dsh_panel(
+        &format!("dsh-panel mcp remove disk-sniffer --profile {profile} --yes"),
+        panel_dir.as_deref(),
+    );
     let cmd = format!(
         "dsh-panel mcp add --name disk-sniffer --stdio --command \"{}\" --profile {}",
         server.to_string_lossy(),
         profile
     );
-    let output = run_dsh_panel(&cmd)?;
+    let output = run_dsh_panel(&cmd, panel_dir.as_deref())?;
     let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !err.is_empty() {
@@ -391,6 +477,33 @@ pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> 
     } else {
         Err(format!("安装失败（{}）：{}", output.status, text))
     }
+}
+
+/// 内置的 disk-sniffer Skill（随程序嵌入，不依赖安装目录里的文件）。
+const DISK_SNIFFER_SKILL: &str = include_str!("../../skills/disk-sniffer/SKILL.md");
+
+/// 配套 Skill 的原文（设置页「复制 Skill」用）。
+#[tauri::command]
+pub async fn mcp_skill_content() -> String {
+    DISK_SNIFFER_SKILL.into()
+}
+
+/// 把配套 Skill 安装到 DSH 的全局技能目录（`~/.dsh/skills/disk-sniffer/SKILL.md`）。
+#[tauri::command]
+pub async fn install_skill_dsh() -> Result<String, String> {
+    install_skill_to_dsh()
+}
+
+fn install_skill_to_dsh() -> Result<String, String> {
+    let home = dsh_home();
+    if !home.is_dir() {
+        return Err(format!("未检测到 DSH（{} 不存在）", home.display()));
+    }
+    let dir = home.join("skills").join("disk-sniffer");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 {} 失败：{e}", dir.display()))?;
+    let path = dir.join("SKILL.md");
+    std::fs::write(&path, DISK_SNIFFER_SKILL).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn current_tree(st: &Arc<SessionScanState>) -> Result<Tree, String> {
@@ -461,6 +574,9 @@ fn open_in_explorer(path: &str, is_dir: bool) {
 mod tests {
     use super::*;
 
+    /// 两个测试都会改 DSH_HOME 环境变量，串行执行。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// 回归：含空格的路径必须完整写进 DSH 配置。
     /// 曾因 Rust 对引号的 `\"` 转义（cmd 不认）被截成 `"C:\Program`，DSH 连接失败。
     /// 未安装 dsh-panel 时跳过；只写临时 DSH_HOME，不碰真实配置。
@@ -469,6 +585,7 @@ mod tests {
         if !dsh_panel_available() {
             return;
         }
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join("disk-sniffer-dsh-probe");
         let _ = std::fs::remove_dir_all(&home);
         let profile = home.join("profiles").join("test");
@@ -480,6 +597,7 @@ mod tests {
         std::env::set_var("DSH_HOME", &home);
         let out = run_dsh_panel(
             "dsh-panel mcp add --name probe --stdio --command \"C:\\Program Files\\Probe\\probe.exe\" --profile test",
+            None,
         );
         match old {
             Some(v) => std::env::set_var("DSH_HOME", v),
@@ -497,6 +615,29 @@ mod tests {
             cfg.contains("C:\\Program Files\\Probe\\probe.exe"),
             "含空格的路径被截断: {cfg}"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 配套 Skill 能装进 DSH 的全局技能目录，内容与内置原文一致。
+    #[test]
+    fn skill_installs_into_dsh_home() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join("disk-sniffer-dsh-skill-probe");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+
+        let old = std::env::var_os("DSH_HOME");
+        std::env::set_var("DSH_HOME", &home);
+        let result = install_skill_to_dsh();
+        match old {
+            Some(v) => std::env::set_var("DSH_HOME", v),
+            None => std::env::remove_var("DSH_HOME"),
+        }
+
+        let path = result.expect("应能安装 Skill");
+        let installed = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(installed, DISK_SNIFFER_SKILL);
+        assert!(installed.starts_with("---\nname: disk-sniffer"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

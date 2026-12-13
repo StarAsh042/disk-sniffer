@@ -16,12 +16,16 @@
 - 设置页「MCP 接入」：
   - **连接指示灯**：MCP 服务器心跳（每 3 秒），已连接时显示握手客户端名称与版本
   - **复制接入指令**、**接入指南**（DSH / Claude Desktop / Cursor / 通用 stdio）
-  - **一键安装到 DSH**（调用 `dsh-panel` 写入当前 profile）
+  - **一键安装到 DSH**（调用 `dsh-panel` 写入当前 profile；自动清理同名旧条目）
+  - **配套 Skill**：复制 Skill 原文，或一键装进 DSH（`~/.dsh/skills/disk-sniffer/SKILL.md`），让 agent 知道何时、如何使用这些工具
+  - **新机器检测**：`dsh-panel` 不在 PATH 时也能从 npm 全局目录找到；未装 DSH 时给出明确提示
 - 扫描管线抽出 `ScanSink` 接口：GUI 与 MCP 共用同一套扫描实现，MCP 不需要计算预览帧
 - 安装包同时附带 MCP 程序（与主程序同目录，一键安装直接可用）
 
 ### Changed
 - 版本线进入 1.0：MCP 接入作为稳定的对外接口，后续功能在其上迭代
+- 初始嵌套层级默认改为 2（原 4 过于密集）
+- 方块补间只作用于面积不小于画布 0.08% 的方块：小方块直接落位，减少大量细碎元素的每帧插值开销
 
 ### Fixed
 - 「一键安装到 DSH」在安装目录含空格（如 `C:\Program Files\Disk Sniffer`）时把启动命令截断成 `"C:\Program`，DSH 里显示连接失败：改为以原始命令行调用 `cmd`，并在安装前自动移除同名旧条目（重新点击即可修复）

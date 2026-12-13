@@ -109,6 +109,8 @@ export interface McpSetup {
   dshCommand: string;
   /** 本机是否找到 dsh-panel */
   dshAvailable: boolean;
+  /** 是否检测到 DSH（dsh-panel 或 ~/.dsh） */
+  dshDetected: boolean;
   /** 一键安装写入的 DSH profile */
   dshProfile: string;
 }

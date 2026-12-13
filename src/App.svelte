@@ -4,9 +4,11 @@
   import {
     cancelScan,
     installMcpDsh,
+    installSkillDsh,
     isTauri,
     listDrives,
     mcpSetup,
+    mcpSkillContent,
     mcpStatus,
     nodePath,
     onScanEvent,
@@ -105,7 +107,7 @@
       summary: null,
       errorMsg: "",
       filterText: "",
-      depth: 4,
+      depth: 2,
       showFree: false,
       showUnacc: false,
       scanGen: 0,
@@ -478,6 +480,23 @@
     }
   }
 
+  async function copySkill(): Promise<void> {
+    try {
+      await copyText(await mcpSkillContent(), "Skill 已复制");
+    } catch (e) {
+      mcpMsg = `复制失败：${String(e)}`;
+    }
+  }
+
+  async function installSkill(): Promise<void> {
+    try {
+      const path = await installSkillDsh();
+      mcpMsg = `Skill 已安装：${path}`;
+    } catch (e) {
+      mcpMsg = String(e);
+    }
+  }
+
   // 设置打开时加载 MCP 接入信息，并每 2 秒刷新连接指示灯
   $effect(() => {
     if (!settingsOpen) return;
@@ -794,8 +813,16 @@
             {mcpGuideOpen ? "收起指南" : "接入指南"}
           </button>
         </div>
-        {#if mcp && !mcp.dshAvailable}
-          <p class="muted hint">未找到 dsh-panel：可复制接入指令到终端手动安装。</p>
+        <div class="mcp-row">
+          <span class="mcp-state">配套 Skill：让 agent 知道何时、如何使用这些工具</span>
+          <span class="flex-spacer"></span>
+          <button onclick={copySkill} disabled={!mcp}>复制 Skill</button>
+          <button onclick={installSkill} disabled={!mcp?.dshDetected}>安装 Skill 到 DSH</button>
+        </div>
+        {#if mcp && !mcp.dshDetected}
+          <p class="muted hint">未检测到 DSH：请先安装并启动一次 DSH 桌面端。</p>
+        {:else if mcp && !mcp.dshAvailable}
+          <p class="muted hint">未找到 dsh-panel：先启动一次 DSH 桌面端，或复制接入指令手动安装。</p>
         {/if}
         {#if mcpMsg}
           <p class="mcp-msg">{mcpMsg}</p>
@@ -807,7 +834,16 @@
               点「一键安装到 DSH」写入 <code>{mcp?.dshProfile}</code> profile，或在终端执行：
             </p>
             <pre>{mcp?.dshCommand}</pre>
-            <p class="muted">装好后新开 DSH 会话即可看到 mcp__disk-sniffer__* 工具；网关在线时会热加载。</p>
+            <p class="muted">
+              新机器上先启动一次 DSH 桌面端（会生成 dsh-panel 命令）再点安装；装好后新开 DSH
+              会话即可看到 mcp__disk-sniffer__* 工具，网关在线时会热加载。
+            </p>
+
+            <h4>配套 Skill</h4>
+            <p>
+              Skill 会告诉 agent 何时使用这些工具、如何汇报结果。点「安装 Skill 到 DSH」写入
+              <code>~/.dsh/skills/disk-sniffer/SKILL.md</code>，或「复制 Skill」手动放到对应客户端的技能目录。
+            </p>
 
             <h4>Claude Desktop</h4>
             <p>编辑 <code>%APPDATA%\Claude\claude_desktop_config.json</code>，加入：</p>

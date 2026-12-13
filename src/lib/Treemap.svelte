@@ -220,6 +220,10 @@
   const lastDrawn = new Map<number, { x: number; y: number; w: number; h: number }>();
   let lastTarget: RectNode[] = [];
 
+  /** 面积小于该值（px²，按画布再放大）的方块不做补间：它们占比极小，动画看不出来还拖慢每帧 */
+  const MORPH_MIN_AREA = 400;
+  const MORPH_MIN_SHARE = 0.0008;
+
   function applyFinal(target: RectNode[]): void {
     viewRects = target.map((r) => ({ ...r, alpha: 1 }));
     for (const r of target) lastDrawn.set(r.id, { x: r.x, y: r.y, w: r.w, h: r.h });
@@ -233,9 +237,17 @@
       applyFinal(target);
       return;
     }
-    const t0 = performance.now();
+    // 小方块直接落最终态：只给看得见的大块做补间，避免大量细碎元素每帧插值造成卡顿
+    const canvasArea = Math.max(1, (wrap?.clientWidth ?? 0) * (wrap?.clientHeight ?? 0));
+    const minArea = Math.max(MORPH_MIN_AREA, canvasArea * MORPH_MIN_SHARE);
+    const animated = new Set<number>();
     const starts = new Map<number, { x: number; y: number; w: number; h: number; a: number }>();
     for (const r of target) {
+      if (r.w * r.h < minArea) {
+        lastDrawn.set(r.id, { x: r.x, y: r.y, w: r.w, h: r.h });
+        continue;
+      }
+      animated.add(r.id);
       const p = lastDrawn.get(r.id);
       starts.set(
         r.id,
@@ -244,10 +256,12 @@
           : { x: r.x + r.w * 0.2, y: r.y + r.h * 0.2, w: Math.max(0, r.w * 0.6), h: Math.max(0, r.h * 0.6), a: 0 },
       );
     }
+    const t0 = performance.now();
     const step = (): void => {
       const t = Math.min(1, (performance.now() - t0) / 150);
       const e = 1 - Math.pow(1 - t, 3);
       const out: DrawRect[] = target.map((r) => {
+        if (!animated.has(r.id)) return { ...r, alpha: 1 };
         const s = starts.get(r.id) ?? { x: r.x, y: r.y, w: r.w, h: r.h, a: 1 };
         return {
           ...r,

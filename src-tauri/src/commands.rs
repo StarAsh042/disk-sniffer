@@ -637,7 +637,8 @@ mod tests {
         let path = result.expect("应能安装 Skill");
         let installed = std::fs::read_to_string(&path).unwrap();
         assert_eq!(installed, DISK_SNIFFER_SKILL);
-        assert!(installed.starts_with("---\nname: disk-sniffer"));
+        // Windows 检出可能是 CRLF：断言前统一行尾
+        assert!(installed.replace("\r\n", "\n").starts_with("---\nname: disk-sniffer"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

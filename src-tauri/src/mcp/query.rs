@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use schemars::JsonSchema;
 use serde::Serialize;
-
 use crate::scan::{self, ScanSink};
 use crate::state::{AppState, Kind, ScanProgress, ScanSummary, SessionScanState, Tree};
 
@@ -59,7 +59,7 @@ impl fmt::Display for McpError {
 impl std::error::Error for McpError {}
 
 /// 一次扫描会话所处的阶段。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ScanPhase {
     Scanning,
@@ -69,7 +69,7 @@ pub enum ScanPhase {
 }
 
 /// 扫描会话的状态快照（`scan_directory` / `get_scan_status` 的返回）。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanStatus {
     pub session_id: String,
@@ -102,7 +102,7 @@ impl ScanStatus {
 }
 
 /// 扫描结果里的一个条目。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: u32,
@@ -115,7 +115,7 @@ pub struct Entry {
 }
 
 /// 目录汇总（`get_summary` 的返回）。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub session_id: String,
@@ -132,7 +132,7 @@ pub struct Summary {
 }
 
 /// 查找结果（`find_files` 的返回）。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FindResult {
     pub matches: Vec<Entry>,

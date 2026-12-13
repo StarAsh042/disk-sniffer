@@ -15,7 +15,7 @@ pub const FRAME_INTERVAL_MS: u64 = 200;
 pub const FRAME_MAX_DEPTH: u32 = 3;
 pub const FRAME_MAX_RECTS: usize = 2000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Dir,

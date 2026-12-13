@@ -352,6 +352,7 @@ fn dsh_panel() -> Option<DshPanel> {
     }
 }
 
+#[cfg(test)]
 fn dsh_panel_available() -> bool {
     dsh_panel().is_some()
 }

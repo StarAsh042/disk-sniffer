@@ -5,10 +5,12 @@
     cancelScan,
     installMcpDsh,
     isTauri,
+    largestFiles,
     listDrives,
     mcpSetup,
     mcpSkillContent,
     mcpStatus,
+    nodeAncestors,
     nodePath,
     onScanEvent,
     pickDirectory,
@@ -31,6 +33,7 @@
   } from "./lib/appearance";
   import type {
     DriveInfo,
+    FileEntry,
     McpSetup,
     McpStatusView,
     RectNode,
@@ -130,6 +133,8 @@
       etaSeconds: null,
       etaText: "估算中…",
       rootIsVolume: false,
+      topOpen: false,
+      topFiles: [],
     };
   }
 
@@ -274,6 +279,37 @@
     }
   }
 
+  // ---------- 最大文件面板 ----------
+
+  async function refreshTopFilesFor(s: SessionState): Promise<void> {
+    if (!s.topOpen) return;
+    try {
+      s.topFiles = await largestFiles(s.id, 100);
+    } catch (e) {
+      console.error(e);
+      s.topFiles = [];
+    }
+  }
+
+  async function toggleTop(): Promise<void> {
+    active.topOpen = !active.topOpen;
+    if (active.topOpen) await refreshTopFilesFor(active);
+  }
+
+  /** 从面板定位文件：进入它所在的目录，画布里即可看到该方块 */
+  async function locateFile(f: FileEntry): Promise<void> {
+    try {
+      const chain = await nodeAncestors(active.id, f.id);
+      const parents = chain.slice(0, -1);
+      if (parents.length === 0) return;
+      active.fwdStack = [];
+      active.navStack = parents;
+      if (active.scanning) void setPreviewRoot(active.id, parents[parents.length - 1].id);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   function depthDown(): void {
     active.depth = Math.max(1, active.depth - 1);
   }
@@ -380,6 +416,7 @@
           s.scanRootId = e.data.rootId;
           s.label = labelOf(e.data.rootPath);
           s.navStack = [{ id: e.data.rootId, name: s.label }];
+          void refreshTopFilesFor(s);
         }
       } else {
         s.scanning = false;
@@ -592,6 +629,15 @@
       <span class="depth-val">{active.depth}</span>
       <button onclick={depthUp} disabled={active.depth >= 8}>+</button>
     </span>
+    <button
+      class="toggle icon"
+      class:on={active.topOpen}
+      onclick={() => void toggleTop()}
+      disabled={currentRootId < 0}
+      title="最大文件 Top 100"
+    >
+      🏆
+    </button>
     <button onclick={() => (settingsOpen = true)} title="设置">⚙</button>
   </header>
 
@@ -673,6 +719,25 @@
           <p class="hint muted">当前为浏览器 Mock 模式，数据为随机生成的演示数据。</p>
         {/if}
       </div>
+    {/if}
+
+    {#if active.topOpen && currentRootId >= 0}
+      <aside class="top-panel">
+        <div class="top-head">
+          <span>最大文件 Top 100</span>
+          <button onclick={() => (active.topOpen = false)} title="关闭">×</button>
+        </div>
+        <div class="top-list">
+          {#each active.topFiles as f (f.id)}
+            <button class="top-item" onclick={() => void locateFile(f)} title={f.path}>
+              <span class="top-name">{f.name}</span>
+              <span class="top-size">{fmtBytes(f.size)}</span>
+            </button>
+          {:else}
+            <p class="muted top-empty">扫描完成后显示最大的文件</p>
+          {/each}
+        </div>
+      </aside>
     {/if}
   </main>
 

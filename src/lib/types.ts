@@ -73,8 +73,7 @@ export type ScanEvent =
   | { type: "error"; data: ScanError };
 
 /** 一个标签会话的完整前端状态 */
-export type SessionState = {
-  id: string;
+export type SessionState = {  id: string;
   label: string;
   path: string;
   /** 扫描根节点 id（首帧播种；取消/完成后复位） */
@@ -99,7 +98,26 @@ export type SessionState = {
   etaText: string;
   /** 扫描根是否为卷根（决定可用空间开关是否可用） */
   rootIsVolume: boolean;
+  /** 最大文件面板是否展开 */
+  topOpen: boolean;
+  /** 面板里的最大文件列表 */
+  topFiles: FileEntry[];
 };
+
+/** 最大文件面板的一行 */
+export interface FileEntry {
+  id: number;
+  name: string;
+  path: string;
+  size: number;
+  parentId: number;
+}
+
+/** 导航链的一节 */
+export interface NavEntry {
+  id: number;
+  name: string;
+}
 
 /** MCP 接入所需的路径与指令（设置页展示用） */
 export interface McpSetup {

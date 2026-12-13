@@ -10,25 +10,27 @@
 ## [1.0.0] - 2026-12-13
 
 ### Added
-- 🤖 **MCP Server**：新增 `disk-sniffer-mcp` 程序，让 DSH / Claude Desktop / Cursor 等 agent 直接查询磁盘分析结果（只读、数据不出本机）：
-  - 工具：`scan_directory`、`get_scan_status`、`get_summary`、`list_entries`、`find_files`、`get_largest_files`
-  - stdio 传输；可选根目录白名单（`mcp-roots.txt`）、响应条数上限、多会话隔离
-- 设置页「MCP 接入」：
-  - **连接指示灯**：MCP 服务器心跳（每 3 秒），已连接时显示握手客户端名称与版本
-  - **复制接入指令**、**接入指南**（DSH / Claude Desktop / Cursor / 通用 stdio）
-  - **一键安装到 DSH**（调用 `dsh-panel` 写入当前 profile；自动清理同名旧条目）
-  - **配套 Skill**：随「复制接入指令」一起复制原文；一键安装时同步写入 DSH（`~/.dsh/skills/disk-sniffer/SKILL.md`），让 agent 知道何时、如何使用这些工具
-  - **新机器检测**：`dsh-panel` 不在 PATH 时也能从 npm 全局目录找到；未装 DSH 时给出明确提示
-- 扫描管线抽出 `ScanSink` 接口：GUI 与 MCP 共用同一套扫描实现，MCP 不需要计算预览帧
-- 安装包同时附带 MCP 程序（与主程序同目录，一键安装直接可用）
+
+- 新增只读 MCP 服务器 `disk-sniffer-mcp`：DSH、Claude Desktop、Cursor 等 agent 可直接查询磁盘分析结果，数据不出本机。
+- MCP 提供六个工具：`scan_directory`、`get_scan_status`、`get_summary`、`list_entries`、`find_files`、`get_largest_files`。
+- MCP 支持可选的根目录白名单（`mcp-roots.txt`）、响应条数上限与会话隔离。
+- 设置页新增「MCP 接入」：连接指示灯、复制接入指令、接入指南与一键安装到 DSH。
+- 连接指示灯读取 MCP 服务器心跳，显示握手客户端名称与版本，可区分未连接 / 已断开 / 已连接。
+- 「复制接入指令」一次复制 DSH 接入命令与配套 Skill 原文。
+- 「一键安装到 DSH」同时写入 MCP 配置与 `~/.dsh/skills/disk-sniffer/SKILL.md`，安装前自动清理同名旧条目。
+- 新增配套 Skill，告诉 agent 何时使用这些工具、如何汇报结果。
+- 接入指南覆盖 DSH、Claude Desktop、Cursor 与通用 stdio 客户端。
+- 安装包同时附带 MCP 程序，安装后一键接入即可使用。
 
 ### Changed
-- 版本线进入 1.0：MCP 接入作为稳定的对外接口，后续功能在其上迭代
-- 初始嵌套层级默认改为 2（原 4 过于密集）
-- 方块补间只作用于面积不小于画布 0.08% 的方块：小方块直接落位，减少大量细碎元素的每帧插值开销
+
+- 初始嵌套层级默认改为 2，避免首屏过于密集。
+- 方块补间动画只作用于面积不小于画布 0.08% 的方块，小方块直接落位，减少细碎元素的每帧开销。
 
 ### Fixed
-- 「一键安装到 DSH」在安装目录含空格（如 `C:\Program Files\Disk Sniffer`）时把启动命令截断成 `"C:\Program`，DSH 里显示连接失败：改为以原始命令行调用 `cmd`，并在安装前自动移除同名旧条目（重新点击即可修复）
+
+- 修复扫描刚开始时不可访问方块被挤成几乎看不见的细线：最小可见面积改按本层布局总量计算。
+- 修复「一键安装到 DSH」在安装目录含空格时把启动命令截断、导致 DSH 连接失败：改为原始命令行调用 `cmd`，并在安装前清理同名旧条目。
 
 ## [0.9.0] - 2026-12-13
 

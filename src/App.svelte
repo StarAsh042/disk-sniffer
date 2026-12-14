@@ -78,6 +78,20 @@
       .map((s) => s.trim())
       .filter(Boolean);
   }
+  // 扫描引擎：自动（卷根优先 MFT）/ MFT 直读 / 标准遍历
+  const ENGINES = [
+    { id: "auto", name: "自动（卷根优先 MFT）" },
+    { id: "mft", name: "NTFS MFT 直读" },
+    { id: "walk", name: "标准遍历" },
+  ];
+  function loadEngine(): string {
+    try {
+      return localStorage.getItem("dsniffer.engine") ?? "auto";
+    } catch {
+      return "auto";
+    }
+  }
+  let engine = $state(loadEngine());
   // 内容区（实时预览的视口）：开始扫描前把它的尺寸同步给后端
   let mainEl = $state<HTMLElement>();
   // 设置对话框里正在展开方形选色器的文件类型行（-1 表示没有）
@@ -206,7 +220,7 @@
       if (mainEl && mainEl.clientWidth >= 20) {
         await setViewport(s.id, mainEl.clientWidth, mainEl.clientHeight);
       }
-      await startScan(s.id, target, parseExcludes());
+      await startScan(s.id, target, parseExcludes(), engine);
     } catch (e) {
       s.errorMsg = String(e);
     }
@@ -457,6 +471,7 @@
       localStorage.setItem("dsniffer.preview", previewEnabled ? "1" : "0");
       localStorage.setItem("dsniffer.frameInterval", String(frameInterval));
       localStorage.setItem("dsniffer.excludes", excludesText);
+      localStorage.setItem("dsniffer.engine", engine);
       saveAppearance(appearance);
       if (isTauri) await setFrameInterval(activeId, frameInterval);
     } catch (e) {
@@ -469,6 +484,7 @@
     previewEnabled = true;
     frameInterval = 200;
     excludesText = DEFAULT_EXCLUDES;
+    engine = "auto";
     appearance = defaultAppearance();
     picking = -1;
     saveAppearance(appearance);
@@ -815,6 +831,17 @@
         </div>
         <p class="muted hint">
           名称匹配任意层级（大小写不敏感）；含路径分隔符时按路径前缀匹配。下次扫描起生效。
+        </p>
+        <div class="set-row">
+          <span>扫描引擎</span>
+          <select bind:value={engine}>
+            {#each ENGINES as e (e.id)}
+              <option value={e.id}>{e.name}</option>
+            {/each}
+          </select>
+        </div>
+        <p class="muted hint">
+          MFT 直读仅对 NTFS 卷根且需要管理员权限，失败会自动回退标准遍历。
         </p>
         <h3>显示</h3>
         <label class="set-row">

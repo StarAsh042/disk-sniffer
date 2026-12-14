@@ -71,7 +71,8 @@ button.icon {
 }
 
 input,
-select {
+select,
+textarea {
   font: inherit;
   background: #0c0f14;
   border: 1px solid var(--border);
@@ -80,7 +81,8 @@ select {
   padding: 4px 8px;
 }
 input:focus,
-select:focus {
+select:focus,
+textarea:focus {
   outline: none;
   border-color: var(--accent);
 }

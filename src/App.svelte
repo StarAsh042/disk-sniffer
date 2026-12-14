@@ -60,7 +60,7 @@
   let settingsOpen = $state(false);
   let pendingClose = $state<SessionState | null>(null);
   let previewEnabled = $state(true);
-  let frameInterval = $state(200);
+  let frameInterval = $state(500);
   let appearance = $state<Appearance>(loadAppearance());
   // 扫描排除规则（全局）：名称匹配任意层级，或按路径前缀；每行/逗号分隔
   const DEFAULT_EXCLUDES = "node_modules\ntarget\n.git\n$Recycle.Bin\nSystem Volume Information";
@@ -87,6 +87,7 @@
   let mcpView = $state<McpStatusView | null>(null);
   let mcpGuideOpen = $state(false);
   let mcpMsg = $state("");
+  let settingsMsg = $state("");
   let mcpInstalling = $state(false);
   const mcpStatusText = $derived(
     mcpView?.alive
@@ -439,9 +440,9 @@
     // 恢复本地设置
     try {
       previewEnabled = localStorage.getItem("dsniffer.preview") !== "0";
-      const fi = Number(localStorage.getItem("dsniffer.frameInterval") ?? "200");
-      frameInterval = [100, 200, 500].includes(fi) ? fi : 200;
-      if (isTauri && frameInterval !== 200) void setFrameInterval(activeId, frameInterval);
+      const fi = Number(localStorage.getItem("dsniffer.frameInterval") ?? "500");
+      frameInterval = [100, 200, 500].includes(fi) ? fi : 500;
+      if (isTauri) void setFrameInterval(activeId, frameInterval);
     } catch {
       /* localStorage 不可用时使用默认值 */
     }
@@ -459,15 +460,17 @@
       localStorage.setItem("dsniffer.excludes", excludesText);
       saveAppearance(appearance);
       if (isTauri) await setFrameInterval(activeId, frameInterval);
+      settingsMsg = "已保存";
+      setTimeout(() => (settingsMsg = ""), 2000);
     } catch (e) {
       console.error(e);
+      settingsMsg = `保存失败：${String(e)}`;
     }
-    settingsOpen = false;
   }
 
   function resetSettings(): void {
     previewEnabled = true;
-    frameInterval = 200;
+    frameInterval = 500;
     excludesText = DEFAULT_EXCLUDES;
     appearance = defaultAppearance();
     picking = -1;
@@ -653,7 +656,6 @@
     >
       🏆
     </button>
-    <button onclick={() => (settingsOpen = true)} title="设置">⚙</button>
   </header>
 
   <nav class="crumbs">
@@ -829,8 +831,8 @@
           <span>帧间隔</span>
           <select bind:value={frameInterval}>
             <option value={100}>100ms（更快）</option>
-            <option value={200}>200ms（默认）</option>
-            <option value={500}>500ms（更省）</option>
+            <option value={200}>200ms</option>
+            <option value={500}>500ms（默认）</option>
           </select>
         </div>
         <h3>外观</h3>
@@ -957,6 +959,7 @@
 
         <div class="set-actions">
           <button onclick={resetSettings}>恢复默认</button>
+          <span class="mcp-msg">{settingsMsg}</span>
           <span class="flex-spacer"></span>
           <button class="primary" onclick={saveSettings}>保存</button>
           <button onclick={() => (settingsOpen = false)}>返回</button>

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 /// 实时预览帧参数：扫描线程按此节拍推送预览，布局只到浅层、限制矩形总量。
-pub const FRAME_INTERVAL_MS: u64 = 200;
+pub const FRAME_INTERVAL_MS: u64 = 500;
 pub const FRAME_MAX_DEPTH: u32 = 3;
 pub const FRAME_MAX_RECTS: usize = 2000;
 

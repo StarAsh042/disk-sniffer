@@ -566,11 +566,18 @@
 
 <svelte:window onkeydown={onKeydown} oncontextmenu={(e) => e.preventDefault()} />
 
-<div class="app">
+<div class="app" class:settings-mode={settingsOpen}>
   <div class="tabbar">
     {#each sessions as s (s.id)}
-      <div class="tab" class:active={s.id === activeId} class:scanning={s.scanning}>
-        <button class="tab-btn" onclick={() => (activeId = s.id)} title={s.path || "空白标签"}>
+      <div class="tab" class:active={s.id === activeId && !settingsOpen} class:scanning={s.scanning}>
+        <button
+          class="tab-btn"
+          onclick={() => {
+            activeId = s.id;
+            settingsOpen = false;
+          }}
+          title={s.path || "空白标签"}
+        >
           {#if s.scanning}<span class="tab-dot">●</span>{/if}
           {s.label}
         </button>
@@ -578,6 +585,14 @@
       </div>
     {/each}
     <button class="tab newtab" onclick={newTab} title="新建标签">＋</button>
+    <button
+      class="tab newtab settings-tab"
+      class:active={settingsOpen}
+      onclick={() => (settingsOpen = true)}
+      title="设置"
+    >
+      ⚙ 设置
+    </button>
   </div>
 
   <header class="bar">
@@ -786,23 +801,12 @@
   {/if}
 
   {#if settingsOpen}
-    <div
-      class="modal-overlay"
-      role="button"
-      tabindex="-1"
-      onclick={() => (settingsOpen = false)}
-      onkeydown={(e) => e.key === "Enter" && (settingsOpen = false)}
-    >
-      <div
-        class="modal settings"
-        role="dialog"
-        aria-modal="true"
-        aria-label="设置"
-        tabindex="-1"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => e.stopPropagation()}
-      >
-        <h2>设置</h2>
+    <div class="settings-page">
+      <div class="settings-inner">
+        <div class="settings-head">
+          <h2>设置</h2>
+          <button onclick={() => (settingsOpen = false)}>← 返回</button>
+        </div>
         <h3>扫描</h3>
         <div class="set-row align-top">
           <span>排除规则</span>
@@ -955,7 +959,7 @@
           <button onclick={resetSettings}>恢复默认</button>
           <span class="flex-spacer"></span>
           <button class="primary" onclick={saveSettings}>保存</button>
-          <button onclick={() => (settingsOpen = false)}>关闭</button>
+          <button onclick={() => (settingsOpen = false)}>返回</button>
         </div>
         <p class="muted about">Disk Sniffer v{APP_VERSION} · 设置保存在浏览器本地存储</p>
       </div>

@@ -519,7 +519,7 @@ function frameTree(count: number): MockNode[] {
 const listeners = new Set<(e: ScanEvent) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let viewport = { width: 1280, height: 720 };
-let frameIntervalMs = 200;
+let frameIntervalMs = 500;
 interface Sim {
   tick: number;
   frames: number;

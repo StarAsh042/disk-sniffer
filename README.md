@@ -32,7 +32,17 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 
 ## 截图
 
-![Disk Sniffer 界面：扫描完成后的方块图（浏览器 Mock 模式，演示数据）](assets/main-window.jpeg)
+**起始页**
+
+![起始页：选择磁盘或自定义目录](assets/welcome.jpeg)
+
+**扫描结果**
+
+![扫描结果：方块图](assets/main-window.jpeg)
+
+**设置页**
+
+![设置页：扫描、显示、外观、文件类型配色、MCP 接入](assets/settings.jpeg)
 
 ## 前置条件
 

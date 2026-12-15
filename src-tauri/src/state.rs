@@ -96,6 +96,8 @@ pub struct SessionScanState {
     pub show_unaccessible: AtomicBool,
     /// 扫描排除规则：名称（任意层级的目录/文件）或路径前缀，大小写不敏感
     pub excludes: Mutex<Vec<String>>,
+    /// 扫描引擎（自动 / MFT / 遍历）
+    pub engine: Mutex<ScanEngine>,
     /// 扫描暂停标志：暂停时扫描循环等待恢复，取消仍即时生效
     pub paused: AtomicBool,
     /// 请求扫描线程立即补一帧：预览根（导航）或显示开关变化时由命令置位。
@@ -117,10 +119,30 @@ impl SessionScanState {
             show_free: AtomicBool::new(false),
             show_unaccessible: AtomicBool::new(false),
             excludes: Mutex::new(Vec::new()),
+            engine: Mutex::new(ScanEngine::Auto),
             paused: AtomicBool::new(false),
             frame_request: AtomicBool::new(false),
             scanning: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
+        }
+    }
+}
+
+/// 扫描引擎：自动（卷根优先 MFT）/ 强制 MFT / 标准遍历。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ScanEngine {
+    #[default]
+    Auto,
+    Mft,
+    Walk,
+}
+
+impl ScanEngine {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "mft" => Self::Mft,
+            "walk" => Self::Walk,
+            _ => Self::Auto,
         }
     }
 }

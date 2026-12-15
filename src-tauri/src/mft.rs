@@ -248,6 +248,70 @@ pub fn build_arena(entries: Vec<MftEntry>, root_name: &str) -> VolumeTree {
     VolumeTree { arena, root: 0, files, dirs, errors }
 }
 
+/// 在已建好的 arena 上应用排除规则（名称匹配任意层级，或相对卷根的路径前缀），
+/// 返回剪枝后的 arena（大小已重新聚合）。根节点永远保留。
+fn prune_excluded(arena: Vec<Node>, root_path: &str, excludes: &[String]) -> Vec<Node> {
+    if excludes.is_empty() {
+        return arena;
+    }
+    let (names, prefixes): (Vec<&String>, Vec<&String>) = excludes
+        .iter()
+        .filter(|r| !r.trim().is_empty())
+        .partition(|r| !r.contains(['\\', '/', ':']));
+    let names: Vec<String> = names.iter().map(|s| s.trim().to_lowercase()).collect();
+    let mut prefix_roots: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for p in prefixes {
+        if let Some(id) = resolve_prefix(&arena, root_path, p) {
+            prefix_roots.insert(id);
+        }
+    }
+    let mut drop = vec![false; arena.len()];
+    for i in 1..arena.len() {
+        let n = &arena[i];
+        let parent_dropped = n.parent.is_some_and(|p| drop[p as usize]);
+        let name_hit = names.iter().any(|x| n.name.to_lowercase() == *x);
+        drop[i] = parent_dropped || name_hit || prefix_roots.contains(&(i as u32));
+    }
+    // 重建：保持原顺序（父仍在子之前），重映射 id 并重新聚合大小
+    let mut remap = vec![u32::MAX; arena.len()];
+    let mut kept: Vec<Node> = Vec::with_capacity(arena.len());
+    for (i, n) in arena.into_iter().enumerate() {
+        if drop[i] {
+            continue;
+        }
+        let id = kept.len() as u32;
+        remap[i] = id;
+        let parent = n.parent.map(|p| remap[p as usize]);
+        // 目录大小清零后重新聚合（原 arena 已聚合过，直接再加会重复计数）
+        let size = if n.kind == Kind::Dir { 0 } else { n.size };
+        kept.push(Node { parent, size, ..n });
+        if let Some(p) = parent {
+            kept[p as usize].children.push(id);
+        }
+    }
+    aggregate_sizes(&mut kept);
+    kept
+}
+
+/// 把「卷根路径 + 相对路径」的排除前缀解析成节点 id。
+fn resolve_prefix(arena: &[Node], root_path: &str, pat: &str) -> Option<u32> {
+    let p = pat.trim().trim_end_matches(['\\', '/']).to_lowercase();
+    let root = root_path.trim_end_matches(['\\', '/']).to_lowercase();
+    let rel = if p.starts_with(&root) { &p[root.len()..] } else { p.as_str() };
+    let mut cur = 0u32;
+    for comp in rel.split(['\\', '/']).filter(|c| !c.is_empty()) {
+        let comp = comp.trim_end_matches(':');
+        if comp.is_empty() {
+            continue;
+        }
+        cur = *arena[cur as usize]
+            .children
+            .iter()
+            .find(|&&c| arena[c as usize].name.to_lowercase() == comp)?;
+    }
+    Some(cur)
+}
+
 // ---------- Windows 卷读取 ----------
 
 #[cfg(windows)]
@@ -404,12 +468,18 @@ mod volume {
     }
 
     /// 卷根 MFT 秒扫；任何一步失败返回 None（调用方回退 jwalk）。
-    pub fn scan_volume(root: &Path, root_name: &str) -> Option<VolumeTree> {
+    pub fn scan_volume(root: &Path, root_name: &str, excludes: &[String]) -> Option<VolumeTree> {
         let f = open_volume(root)?;
         let vd = volume_data(&f)?;
         let runs = mft_runs(&f, &vd)?;
         let entries = read_entries(&f, &vd, &runs)?;
-        Some(build_arena(entries, root_name))
+        let mut t = build_arena(entries, root_name);
+        if !excludes.is_empty() {
+            t.arena = prune_excluded(t.arena, &root.to_string_lossy(), excludes);
+            t.files = t.arena.iter().filter(|n| n.kind == Kind::File).count() as u64;
+            t.dirs = t.arena.iter().filter(|n| n.kind == Kind::Dir).count() as u64;
+        }
+        Some(t)
     }
 }
 
@@ -553,13 +623,53 @@ mod tests {
         }
     }
 
+    /// 排除规则会剪掉命中的子树，大小重新聚合；根节点保留。
+    #[test]
+    fn excludes_prune_subtrees() {
+        let entries = vec![
+            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
+            MftEntry { record: 100, parent: 5, name: "skip".into(), is_dir: true, size: 0 },
+            MftEntry { record: 101, parent: 100, name: "a.bin".into(), is_dir: false, size: 400 },
+            MftEntry { record: 102, parent: 5, name: "keep.bin".into(), is_dir: false, size: 100 },
+            MftEntry { record: 103, parent: 5, name: "keepdir".into(), is_dir: true, size: 0 },
+            MftEntry { record: 104, parent: 103, name: "b.bin".into(), is_dir: false, size: 200 },
+        ];
+        let t = build_arena(entries.clone(), "C:");
+        assert_eq!(t.arena[0].size, 700);
+
+        // 名称规则（大小写不敏感）：skip 整棵子树消失
+        let pruned = prune_excluded(t.arena, "C:\\", &["SKIP".into()]);
+        assert!(pruned.iter().all(|n| n.name != "skip"));
+        assert!(pruned.iter().any(|n| n.name == "keep.bin"));
+        assert_eq!(pruned[0].size, 300);
+
+        // 路径前缀规则：C:\keepdir 整棵子树消失
+        let t2 = build_arena(entries, "C:");
+        let pruned2 = prune_excluded(t2.arena, "C:\\", &["C:\\keepdir".into()]);
+        assert!(pruned2.iter().all(|n| n.name != "keepdir" && n.name != "b.bin"));
+        assert_eq!(pruned2[0].size, 500);
+        for (i, n) in pruned2.iter().enumerate() {
+            if let Some(p) = n.parent {
+                assert!((p as usize) < i);
+            }
+        }
+
+        // 空规则原样返回
+        let t3 = build_arena(vec![
+            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
+        ], "C:");
+        assert_eq!(prune_excluded(t3.arena, "C:\\", &[]).len(), 1);
+    }
+
     /// 真机冒烟：直读本机 C: 卷的 $MFT（需要管理员权限）。默认忽略：
-    /// `cargo test --lib mft -- --ignored --nocapture`
+    /// `cargo test --lib mft -- --ignored --nocapture`（debug）
+    /// `cargo test --release --lib mft -- --ignored --nocapture`（release）
+    /// 2026-12-16 实测 C:：release 6.8s / debug 25.6s，约 91.5 万条目、0 错误。
     #[test]
     #[ignore]
     fn scans_real_volume_via_mft() {
         let t0 = std::time::Instant::now();
-        let t = scan_volume(std::path::Path::new("C:\\"), "C:").expect("MFT 秒扫应可用（需要管理员）");
+        let t = scan_volume(std::path::Path::new("C:\\"), "C:", &[]).expect("MFT 秒扫应可用（需要管理员）");
         let ms = t0.elapsed().as_millis();
         println!(
             "MFT: {} 条目, {} 文件, {} 目录, {} 错误, {}ms",

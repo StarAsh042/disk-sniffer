@@ -1040,13 +1040,17 @@ fn scan_inner(
     let cancelled = AtomicBool::new(false);
 
     let root = PathBuf::from(root_path);
+    // 排除规则在本轮扫描内固定（开始扫描前由命令写入会话状态）
+    let excludes: Arc<Vec<String>> = Arc::new(
+        state.excludes.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+    );
 
     // 卷根优先尝试 MFT 秒扫（引擎为「自动」或「MFT」时）；任何失败都自动回退到下面的遍历
     #[cfg(windows)]
     {
         let engine = *state.engine.lock().unwrap_or_else(|e| e.into_inner());
         if engine != crate::state::ScanEngine::Walk && is_volume_root(&root) {
-            if let Some(mut t) = crate::mft::scan_volume(&root, &display_name(&root)) {
+            if let Some(mut t) = crate::mft::scan_volume(&root, &display_name(&root), &excludes) {
                 // 可用空间伪节点：与遍历路径一致，不参与大小聚合
                 if let Some(free) = disk_free_for(&root) {
                     let id = t.arena.len() as u32;
@@ -1117,14 +1121,6 @@ fn scan_inner(
     // 读目录时有个别条目读失败的父目录集合，出帧前补「不可访问」伪叶节点
     let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
     let fd = failed_dirs.clone();
-    // 排除规则在本轮扫描内固定（开始扫描前由命令写入会话状态）
-    let excludes: Arc<Vec<String>> = Arc::new(
-        state
-            .excludes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
-    );
     let ex = excludes.clone();
     let walk = jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
         // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；

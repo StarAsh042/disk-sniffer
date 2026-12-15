@@ -662,7 +662,9 @@ mod tests {
     }
 
     /// 真机冒烟：直读本机 C: 卷的 $MFT（需要管理员权限）。默认忽略：
-    /// `cargo test --lib mft -- --ignored --nocapture`
+    /// `cargo test --lib mft -- --ignored --nocapture`（debug）
+    /// `cargo test --release --lib mft -- --ignored --nocapture`（release）
+    /// 2026-12-16 实测 C:：release 6.8s / debug 25.6s，约 91.5 万条目、0 错误。
     #[test]
     #[ignore]
     fn scans_real_volume_via_mft() {

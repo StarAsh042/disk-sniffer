@@ -1,16 +1,16 @@
 {
-  "version": "1.2.0",
-  "notes": "NTFS MFT 秒扫（可选扫描引擎）、设置改为顶部分页、排除规则作用于 MFT、帧间隔默认 500ms。",
+  "version": "1.3.0",
+  "notes": "应用内软件更新、MFT 重复方块修复、MFT 解析进度。",
   "assets": [
     {
-      "name": "Disk.Sniffer_1.2.0_x64-setup.exe",
-      "url": "https://github.com/StarAsh042/disk-sniffer/releases/download/v1.2.0/Disk.Sniffer_1.2.0_x64-setup.exe",
-      "sha256": "69c891b4fc7b9b77aa1f80ba0932e1a4c9ce7f10844f371ade3d44fc4cfde024"
+      "name": "Disk.Sniffer_1.3.0_x64-setup.exe",
+      "url": "https://github.com/StarAsh042/disk-sniffer/releases/download/v1.3.0/Disk.Sniffer_1.3.0_x64-setup.exe",
+      "sha256": "184d77cdbe5bb5d0df63708987695dc660ce633d56007129668cb1b1a80269dd"
     },
     {
-      "name": "Disk.Sniffer_1.2.0_x64_en-US.msi",
-      "url": "https://github.com/StarAsh042/disk-sniffer/releases/download/v1.2.0/Disk.Sniffer_1.2.0_x64_en-US.msi",
-      "sha256": "0eec338aa795d638a5a76bf6478f31fe63e3bd66a7857679fd723f48ad524686"
+      "name": "Disk.Sniffer_1.3.0_x64_en-US.msi",
+      "url": "https://github.com/StarAsh042/disk-sniffer/releases/download/v1.3.0/Disk.Sniffer_1.3.0_x64_en-US.msi",
+      "sha256": "072d5a91b0b79f08ffef12b77987cc4e7a66083e2885dce3a62f779c8c98c7b9"
     }
   ]
 }

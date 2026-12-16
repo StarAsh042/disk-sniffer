@@ -1,0 +1,16 @@
+{
+  "version": "1.2.0",
+  "notes": "NTFS MFT 秒扫（可选扫描引擎）、设置改为顶部分页、排除规则作用于 MFT、帧间隔默认 500ms。",
+  "assets": [
+    {
+      "name": "Disk.Sniffer_1.2.0_x64-setup.exe",
+      "url": "https://github.com/StarAsh042/disk-sniffer/releases/download/v1.2.0/Disk.Sniffer_1.2.0_x64-setup.exe",
+      "sha256": "69c891b4fc7b9b77aa1f80ba0932e1a4c9ce7f10844f371ade3d44fc4cfde024"
+    },
+    {
+      "name": "Disk.Sniffer_1.2.0_x64_en-US.msi",
+      "url": "https://github.com/StarAsh042/disk-sniffer/releases/download/v1.2.0/Disk.Sniffer_1.2.0_x64_en-US.msi",
+      "sha256": "0eec338aa795d638a5a76bf6478f31fe63e3bd66a7857679fd723f48ad524686"
+    }
+  ]
+}

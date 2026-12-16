@@ -143,3 +143,15 @@ export interface McpStatusView {
   /** 距离最后一次心跳的毫秒数 */
   lastSeenMsAgo: number;
 }
+
+/** 检查更新的结果（null 表示已是最新） */
+export interface UpdateInfo {
+  current: string;
+  version: string;
+  notes: string;
+  url: string;
+  sha256: string;
+  assetName: string;
+  /** 版本清单实际来自哪里（排查用） */
+  source: string;
+}

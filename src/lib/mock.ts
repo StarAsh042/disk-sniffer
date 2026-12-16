@@ -743,6 +743,23 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
       return "（浏览器 Mock）已模拟写入 DSH 配置\nSkill 已安装：%USERPROFILE%\\.dsh\\skills\\disk-sniffer\\SKILL.md";
     case "mcp_skill_content":
       return "---\nname: disk-sniffer\ndescription: 磁盘空间分析（Mock）\n---\n\n# Disk Sniffer\n\n用 scan_directory 扫描，再用 get_summary / list_entries / find_files / get_largest_files 查询。\n";
+    // ---------- 软件更新（浏览器里模拟） ----------
+    case "check_update":
+      return localStorage.getItem("dsniffer.mockUpdate") === "1"
+        ? {
+            current: "1.2.0",
+            version: "1.3.0",
+            notes: "演示更新：新增示例功能。",
+            url: "https://example.invalid/Disk.Sniffer_1.3.0_x64-setup.exe",
+            sha256: "0".repeat(64),
+            assetName: "Disk.Sniffer_1.3.0_x64-setup.exe",
+            source: "mock",
+          }
+        : null;
+    case "download_update":
+      return "C:\\Users\\Example\\AppData\\Local\\Temp\\disk-sniffer-update\\demo-setup.exe";
+    case "install_update":
+      return null;
     default:
       throw new Error(`未知命令：${cmd}`);
   }

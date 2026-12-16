@@ -561,6 +561,21 @@ main {
   font-size: 12px;
 }
 
+/* 软件更新 */
+.update-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.update-card p {
+  margin: 0 0 6px;
+}
+.update-notes {
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
 .welcome {
   position: absolute;
   inset: 0;

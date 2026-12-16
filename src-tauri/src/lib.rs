@@ -4,6 +4,7 @@ pub mod mcp;
 mod mft;
 mod scan;
 mod state;
+mod update;
 
 use std::sync::Arc;
 
@@ -33,6 +34,9 @@ pub fn run() {
             commands::mcp_skill_content,
             commands::largest_files,
             commands::node_ancestors,
+            update::check_update,
+            update::download_update,
+            update::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("Disk Sniffer 启动失败");

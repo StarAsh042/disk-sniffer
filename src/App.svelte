@@ -3,7 +3,10 @@
   import Treemap from "./lib/Treemap.svelte";
   import {
     cancelScan,
+    checkUpdate,
+    downloadUpdate,
     installMcpDsh,
+    installUpdate,
     isTauri,
     largestFiles,
     listDrives,
@@ -41,6 +44,7 @@
     ScanProgress,
     ScanSummary,
     SessionState,
+    UpdateInfo,
   } from "./lib/types";
 
   // 由构建时从 package.json 注入，避免多处版本号不同步
@@ -102,6 +106,19 @@
   let mcpGuideOpen = $state(false);
   let mcpMsg = $state("");
   let settingsMsg = $state("");
+  // 软件更新
+  function loadUpdateProxy(): boolean {
+    try {
+      return localStorage.getItem("dsniffer.updateProxy") === "1";
+    } catch {
+      return false;
+    }
+  }
+  let updateProxy = $state(loadUpdateProxy());
+  let updateChecking = $state(false);
+  let updateBusy = $state(false);
+  let updateInfo = $state<UpdateInfo | null>(null);
+  let updateMsg = $state("");
   let mcpInstalling = $state(false);
   const mcpStatusText = $derived(
     mcpView?.alive
@@ -473,6 +490,7 @@
       localStorage.setItem("dsniffer.frameInterval", String(frameInterval));
       localStorage.setItem("dsniffer.excludes", excludesText);
       localStorage.setItem("dsniffer.engine", engine);
+      localStorage.setItem("dsniffer.updateProxy", updateProxy ? "1" : "0");
       saveAppearance(appearance);
       if (isTauri) await setFrameInterval(activeId, frameInterval);
       settingsMsg = "已保存";
@@ -487,6 +505,7 @@
     previewEnabled = true;
     frameInterval = 500;
     excludesText = DEFAULT_EXCLUDES;
+    updateProxy = false;
     engine = "auto";
     appearance = defaultAppearance();
     picking = -1;
@@ -567,6 +586,42 @@
       await copyText(text, "接入指令与 Skill 已复制");
     } catch (e) {
       mcpMsg = `复制失败：${String(e)}`;
+    }
+  }
+
+  // ---------- 软件更新 ----------
+
+  async function checkForUpdates(): Promise<void> {
+    if (updateChecking || updateBusy) return;
+    updateChecking = true;
+    updateInfo = null;
+    updateMsg = "";
+    try {
+      updateInfo = await checkUpdate(updateProxy);
+      if (!updateInfo) updateMsg = "已是最新版本";
+    } catch (e) {
+      updateMsg = `检查失败：${String(e)}`;
+    } finally {
+      updateChecking = false;
+    }
+  }
+
+  async function downloadAndInstall(): Promise<void> {
+    if (!updateInfo || updateBusy) return;
+    updateBusy = true;
+    try {
+      updateMsg = "正在下载安装包…";
+      const path = await downloadUpdate(
+        updateInfo.url,
+        updateInfo.sha256,
+        updateInfo.assetName,
+        updateProxy,
+      );
+      updateMsg = "正在安装，应用将退出并重启…";
+      await installUpdate(path);
+    } catch (e) {
+      updateMsg = `更新失败：${String(e)}`;
+      updateBusy = false;
     }
   }
 
@@ -982,6 +1037,33 @@
             <p>
               命令：<code>{mcp?.serverPath ?? "disk-sniffer-mcp.exe"}</code>，参数：无。
             </p>
+          </div>
+        {/if}
+
+        <h3>软件更新</h3>
+        <div class="set-row">
+          <span>当前版本 v{APP_VERSION}</span>
+          <span class="flex-spacer"></span>
+          <button onclick={() => void checkForUpdates()} disabled={updateChecking || updateBusy}>
+            {updateChecking ? "检查中…" : "检查更新"}
+          </button>
+        </div>
+        <label class="set-row">
+          <input type="checkbox" bind:checked={updateProxy} />
+          <span>使用系统代理（默认关闭：强制直连，不走代理）</span>
+        </label>
+        {#if updateMsg}
+          <p class="muted hint">{updateMsg}</p>
+        {/if}
+        {#if updateInfo}
+          <div class="update-card">
+            <p><b>发现新版本 v{updateInfo.version}</b>（当前 v{updateInfo.current}）</p>
+            {#if updateInfo.notes}
+              <p class="muted update-notes">{updateInfo.notes}</p>
+            {/if}
+            <button class="primary" onclick={() => void downloadAndInstall()} disabled={updateBusy}>
+              {updateBusy ? "更新中…" : "下载并安装"}
+            </button>
           </div>
         {/if}
 

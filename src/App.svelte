@@ -725,6 +725,7 @@
         scanGen={active.scanGen}
         scanning={active.scanning}
         preview={active.preview}
+        progress={active.progress}
         showFree={active.showFree}
         showUnacc={active.showUnacc}
         filterText={active.filterText}

@@ -1050,7 +1050,25 @@ fn scan_inner(
     {
         let engine = *state.engine.lock().unwrap_or_else(|e| e.into_inner());
         if engine != crate::state::ScanEngine::Walk && is_volume_root(&root) {
-            if let Some(mut t) = crate::mft::scan_volume(&root, &display_name(&root), &excludes) {
+            // MFT 解析期间按块汇报进度：界面立即进入「扫描中」并显示文件/目录计数
+            let used = disk_used_for(&root).unwrap_or(0);
+            let mut last = Instant::now() - Duration::from_secs(1);
+            let mut progress = |files: u64, dirs: u64, bytes: u64| {
+                if last.elapsed() >= Duration::from_millis(200) {
+                    last = Instant::now();
+                    sink.on_progress(&ScanProgress {
+                        session_id: session_id.to_string(),
+                        files,
+                        dirs,
+                        bytes,
+                        used_bytes: used,
+                        current: format!("MFT 直读 {root_path}"),
+                    });
+                }
+            };
+            if let Some(mut t) =
+                crate::mft::scan_volume(&root, &display_name(&root), &excludes, &mut progress)
+            {
                 // 可用空间伪节点：与遍历路径一致，不参与大小聚合
                 if let Some(free) = disk_free_for(&root) {
                     let id = t.arena.len() as u32;

@@ -51,6 +51,7 @@ pub async fn start_scan(
     state: State<'_, Arc<AppState>>,
     path: String,
     excludes: Option<Vec<String>>,
+    engine: Option<String>,
 ) -> Result<(), String> {
     let st = st_of(&state, &session);
     if st.scanning.load(Ordering::SeqCst) {
@@ -62,6 +63,9 @@ pub async fn start_scan(
     }
     // 排除规则只影响本轮扫描：名称（任意层级）或路径前缀
     *st.excludes.lock().unwrap_or_else(|e| e.into_inner()) = excludes.unwrap_or_default();
+    // 扫描引擎：自动 / MFT / 遍历（MFT 不可用时自动回退）
+    *st.engine.lock().unwrap_or_else(|e| e.into_inner()) =
+        crate::state::ScanEngine::parse(engine.as_deref().unwrap_or("auto"));
     st.cancel.store(false, Ordering::SeqCst);
     st.paused.store(false, Ordering::SeqCst); // 新扫描永远从非暂停开始
     st.frame_request.store(false, Ordering::SeqCst);

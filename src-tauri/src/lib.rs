@@ -1,6 +1,7 @@
 mod commands;
 mod layout;
 pub mod mcp;
+mod mft;
 mod scan;
 mod state;
 

@@ -15,7 +15,8 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 ## 功能
 
 - ⚡ 多线程并行扫描（jwalk），自动跳过 junction / symlink，避免环形目录死循环。
-- 📡 实时扫描预览：扫描一开始就列出全部一级目录，分块随扫描持续增长（默认 200ms 一帧），预览跟随导航。
+- 🗂️ NTFS MFT 直读（设置里切换引擎）：卷根秒扫整卷，失败自动回退遍历；实测 C: 全卷约 7 秒。
+- 📡 实时扫描预览：扫描一开始就列出全部一级目录，分块随扫描持续增长（默认 500ms 一帧），预览跟随导航。
 - 🎬 方块变化动画：帧间补间 + 新方块淡入，进入/返回层级带过渡；小方块跳过补间，避免卡顿。
 - 🗺️ squarified treemap 可视化（Bruls et al. 2000）：布局在 Rust 侧计算，前端只负责绘制；标签字号随方块大小自适应。
 - 🎨 三种着色方法：单色渐变 / 按深度多彩 / 自定义基色；可按后缀为图片、视频等文件类型单独配色。
@@ -24,7 +25,7 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 - 🧰 单排图标工具栏：重新扫描、打开所在位置、复制路径、暂停/继续、文本过滤（`*.jpg`、`>100MB`）、层级步进、最大文件面板、可用空间与不可访问空间开关。
 - 🏆 最大文件 Top 100 面板：列出全树最大的文件，点击进入所在目录定位方块。
 - 🕳️ 可显示「可用空间」与「不可访问空间」，扫描进行中即可切换；两类方块固定在每层末尾。
-- ⚙ 设置：实时预览开关、帧间隔、扫描排除规则、着色方法、文件类型配色、MCP 接入，本地持久化。
+- ⚙ 设置：顶部分页打开；实时预览开关、帧间隔（默认 500ms）、扫描引擎（自动 / MFT / 遍历）、排除规则、着色方法、文件类型配色、MCP 接入，本地持久化。
 - ⏸ 暂停扫描时仍可进入/返回上一级、切换显示开关。
 - ⏱ 扫描条显示预计剩余时间（按字节占比估算）。
 - 🤖 MCP 接入：内置只读 MCP 服务器，agent 可查询扫描结果；设置页支持复制接入指令、一键装进 DSH（含配套 Skill），并用指示灯查看连接状态。
@@ -32,7 +33,17 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 
 ## 截图
 
-![Disk Sniffer 界面：扫描完成后的方块图（浏览器 Mock 模式，演示数据）](assets/main-window.jpeg)
+**起始页**
+
+![起始页：选择磁盘或自定义目录](assets/welcome.jpeg)
+
+**扫描结果**
+
+![扫描结果：方块图](assets/main-window.jpeg)
+
+**设置页**
+
+![设置页：扫描、显示、外观、文件类型配色、MCP 接入](assets/settings.jpeg)
 
 ## 前置条件
 
@@ -55,8 +66,8 @@ npm run tauri build
 
 构建产物：
 
-- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.1.0_x64-setup.exe`（安装包，推荐）
-- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.1.0_x64_en-US.msi`
+- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.2.0_x64-setup.exe`（安装包，推荐）
+- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.2.0_x64_en-US.msi`
 - 免安装：`src-tauri\target\release\disk-sniffer.exe`（同目录有 `disk-sniffer-mcp.exe` 时才能使用 MCP 接入）
 
 > 安装包未做代码签名，Windows SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」。
@@ -113,9 +124,9 @@ MCP 工具（全部只读，不返回文件内容）：
 
 | 项目版本 | 平台 | 状态 |
 |---|---|---|
-| 1.1.0 | Windows 11 x64 | 已测试 |
-| 1.1.0 | Windows 10 x64 | 未测试 |
-| 1.1.0 | macOS / Linux | 未测试（未构建） |
+| 1.2.0 | Windows 11 x64 | 已测试 |
+| 1.2.0 | Windows 10 x64 | 未测试 |
+| 1.2.0 | macOS / Linux | 未测试（未构建） |
 
 ## 项目结构
 

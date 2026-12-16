@@ -1,6 +1,6 @@
 [package]
 name = "disk-sniffer"
-version = "1.2.0"
+version = "1.3.0"
 description = "An open-source disk space analyzer built with Tauri 2 + Svelte"
 edition = "2021"
 # 有两个 bin（GUI 与 MCP），指定 GUI 为 tauri build 的主程序
@@ -24,6 +24,8 @@ rmcp = { version = "3.13.0", features = ["transport-io"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "io-std"] }
 schemars = "1"
 tauri-plugin-window-state = "2.5.1"
+sha2 = "0.11.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "system-proxy"] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

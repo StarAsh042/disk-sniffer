@@ -2,7 +2,7 @@
  * 后端调用封装：所有扫描相关命令按 sessionId 路由。
  * 浏览器（非 Tauri）环境自动切换到 Mock 实现。
  */
-import type { DriveInfo, FileEntry, McpSetup, McpStatusView, NavEntry, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary } from "./types";
+import type { DriveInfo, FileEntry, McpSetup, McpStatusView, NavEntry, RectNode, ScanEvent, ScanFrame, ScanProgress, ScanSummary, UpdateInfo } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -127,6 +127,28 @@ export function mcpStatus(): Promise<McpStatusView | null> {
 /** 把 disk-sniffer MCP 写进 DSH 配置（调用 dsh-panel），返回命令输出 */
 export function installMcpDsh(profile?: string): Promise<string> {
   return invoke<string>("install_mcp_dsh", { profile });
+}
+
+// ---------- 软件更新 ----------
+
+/** 检查更新（null = 已是最新）；useProxy=false 时强制直连 */
+export function checkUpdate(useProxy: boolean): Promise<UpdateInfo | null> {
+  return invoke<UpdateInfo | null>("check_update", { useProxy });
+}
+
+/** 下载并校验安装包，返回本地路径 */
+export function downloadUpdate(
+  url: string,
+  sha256: string,
+  name: string,
+  useProxy: boolean,
+): Promise<string> {
+  return invoke<string>("download_update", { url, sha256, name, useProxy });
+}
+
+/** 静默安装并重启（应用会退出） */
+export function installUpdate(path: string): Promise<void> {
+  return invoke<void>("install_update", { path });
 }
 
 /** 配套 Skill 的 Markdown 原文（复制用） */

@@ -282,9 +282,10 @@ fn prune_excluded(arena: Vec<Node>, root_path: &str, excludes: &[String]) -> Vec
         let id = kept.len() as u32;
         remap[i] = id;
         let parent = n.parent.map(|p| remap[p as usize]);
-        // 目录大小清零后重新聚合（原 arena 已聚合过，直接再加会重复计数）
+        // 目录大小清零后重新聚合（原 arena 已聚合过，直接再加会重复计数）；
+        // children 必须清空重建，否则旧的子 id 会和新 id 一起留下，同一子树被画两次
         let size = if n.kind == Kind::Dir { 0 } else { n.size };
-        kept.push(Node { parent, size, ..n });
+        kept.push(Node { parent, size, children: Vec::new(), ..n });
         if let Some(p) = parent {
             kept[p as usize].children.push(id);
         }
@@ -430,12 +431,19 @@ mod volume {
         None
     }
 
-    /// 顺序读取 $MFT 的全部记录并解析。
-    fn read_entries(f: &File, vd: &NtfsVolumeData, runs: &[(u64, u64, u64)]) -> Option<Vec<MftEntry>> {
+    /// 顺序读取 $MFT 的全部记录并解析；每读一块通过 `progress(文件, 目录, 字节)` 汇报。
+    fn read_entries(
+        f: &File,
+        vd: &NtfsVolumeData,
+        runs: &[(u64, u64, u64)],
+        progress: &mut dyn FnMut(u64, u64, u64),
+    ) -> Option<Vec<MftEntry>> {
         let record = vd.bytes_per_file_record as usize;
         let cluster = vd.bytes_per_cluster as u64;
         let total = vd.mft_valid_data_length.max(0) as u64;
         let mut entries = Vec::new();
+        let (mut nfiles, mut ndirs, mut nbytes) = (0u64, 0u64, 0u64);
+        progress(0, 0, 0);
         let mut buf = vec![0u8; 4 * 1024 * 1024];
         for &(vcn, lcn, clusters) in runs {
             let bytes = clusters * cluster;
@@ -457,22 +465,35 @@ mod volume {
                 while i + record <= n {
                     let recno = (vcn * cluster + done + i as u64) / record as u64;
                     if let Some(e) = parse_record(recno, &buf[i..i + record]) {
+                        if e.is_dir {
+                            ndirs += 1;
+                        } else {
+                            nfiles += 1;
+                            nbytes += e.size;
+                        }
                         entries.push(e);
                     }
                     i += record;
                 }
                 done += n as u64;
+                progress(nfiles, ndirs, nbytes);
             }
         }
         Some(entries)
     }
 
     /// 卷根 MFT 秒扫；任何一步失败返回 None（调用方回退 jwalk）。
-    pub fn scan_volume(root: &Path, root_name: &str, excludes: &[String]) -> Option<VolumeTree> {
+    /// `progress` 在读取过程中按块汇报（文件数、目录数、字节数）。
+    pub fn scan_volume(
+        root: &Path,
+        root_name: &str,
+        excludes: &[String],
+        progress: &mut dyn FnMut(u64, u64, u64),
+    ) -> Option<VolumeTree> {
         let f = open_volume(root)?;
         let vd = volume_data(&f)?;
         let runs = mft_runs(&f, &vd)?;
-        let entries = read_entries(&f, &vd, &runs)?;
+        let entries = read_entries(&f, &vd, &runs, progress)?;
         let mut t = build_arena(entries, root_name);
         if !excludes.is_empty() {
             t.arena = prune_excluded(t.arena, &root.to_string_lossy(), excludes);
@@ -652,6 +673,15 @@ mod tests {
             if let Some(p) = n.parent {
                 assert!((p as usize) < i);
             }
+            // children 必须是重建后的新 id：不能残留旧 id（否则同一子树会被画两次）
+            for &c in &n.children {
+                assert_eq!(pruned2[c as usize].parent, Some(i as u32), "children 里有陈旧 id");
+            }
+            assert_eq!(
+                n.children.len(),
+                pruned2.iter().filter(|m| m.parent == Some(i as u32)).count(),
+                "children 数与实际子节点数不一致"
+            );
         }
 
         // 空规则原样返回
@@ -669,22 +699,35 @@ mod tests {
     #[ignore]
     fn scans_real_volume_via_mft() {
         let t0 = std::time::Instant::now();
-        let t = scan_volume(std::path::Path::new("C:\\"), "C:", &[]).expect("MFT 秒扫应可用（需要管理员）");
+        let mut progress_calls = 0u64;
+        let t = scan_volume(
+            std::path::Path::new("C:\\"),
+            "C:",
+            &["node_modules".into(), "target".into()],
+            &mut |_, _, _| progress_calls += 1,
+        )
+        .expect("MFT 秒扫应可用（需要管理员）");
         let ms = t0.elapsed().as_millis();
         println!(
-            "MFT: {} 条目, {} 文件, {} 目录, {} 错误, {}ms",
+            "MFT: {} 条目, {} 文件, {} 目录, {} 错误, {}ms, 进度回调 {} 次",
             t.arena.len(),
             t.files,
             t.dirs,
             t.errors,
-            ms
+            ms,
+            progress_calls
         );
+        assert!(progress_calls > 0, "MFT 解析期间应有进度回调");
         assert!(t.files > 100, "C: 上应有大量文件");
         assert_eq!(t.arena[t.root as usize].kind, Kind::Dir);
         assert!(t.arena[t.root as usize].size > 0, "根目录总大小应大于 0");
         for (i, n) in t.arena.iter().enumerate() {
             if let Some(p) = n.parent {
                 assert!((p as usize) < i);
+            }
+            // 剪枝重建后 children 不能残留旧 id（否则同一子树会被画两次）
+            for &c in &n.children {
+                assert_eq!(t.arena[c as usize].parent, Some(i as u32), "children 里有陈旧 id");
             }
         }
     }

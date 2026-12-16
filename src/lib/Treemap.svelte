@@ -8,7 +8,7 @@
     fileExt,
     type Appearance,
   } from "./appearance";
-  import type { RectNode, ScanFrame } from "./types";
+  import type { RectNode, ScanFrame, ScanProgress } from "./types";
 
   type Props = {
     /** 所属会话 id：API 调用与会话缓存按此隔离 */
@@ -21,6 +21,8 @@
     scanning: boolean;
     /** 扫描线程推送的实时预览帧 */
     preview: ScanFrame | null;
+    /** 扫描进度（MFT 直读等没有预览帧的阶段用它提示） */
+    progress: ScanProgress | null;
     /** 可用空间 / 不可访问空间显示开关（后端布局已过滤，变化触发重布局） */
     showFree: boolean;
     showUnacc: boolean;
@@ -38,6 +40,7 @@
     scanGen,
     scanning,
     preview,
+    progress,
     showFree,
     showUnacc,
     filterText,
@@ -498,7 +501,9 @@
   {/if}
 
   {#if scanning}
-    <div class="scan-badge">{preview ? "🔍 扫描中 · 实时预览" : "🔍 扫描中 · 实时预览已关闭"}</div>
+    <div class="scan-badge">
+      {preview ? "🔍 扫描中 · 实时预览" : progress ? "🔍 扫描中 · 正在建立文件树" : "🔍 扫描中 · 实时预览已关闭"}
+    </div>
   {/if}
 
   {#if filterText.trim()}

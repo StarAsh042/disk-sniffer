@@ -29,6 +29,7 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 - ⏸ 暂停扫描时仍可进入/返回上一级、切换显示开关。
 - ⏱ 扫描条显示预计剩余时间（按字节占比估算）。
 - 🤖 MCP 接入：内置只读 MCP 服务器，agent 可查询扫描结果；设置页支持复制接入指令、一键装进 DSH（含配套 Skill），并用指示灯查看连接状态。
+- 🔄 应用内更新：设置页检查、下载、校验并安装新版本（GitHub 优先，失败后尝试镜像；默认直连，可选系统代理）。
 - 🖥️ 原生窗口（Tauri 2 / WebView2），安装包体积小。
 
 ## 截图
@@ -66,8 +67,8 @@ npm run tauri build
 
 构建产物：
 
-- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.2.0_x64-setup.exe`（安装包，推荐）
-- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.2.0_x64_en-US.msi`
+- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.3.0_x64-setup.exe`（安装包，推荐）
+- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.3.0_x64_en-US.msi`
 - 免安装：`src-tauri\target\release\disk-sniffer.exe`（同目录有 `disk-sniffer-mcp.exe` 时才能使用 MCP 接入）
 
 > 安装包未做代码签名，Windows SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」。
@@ -124,9 +125,9 @@ MCP 工具（全部只读，不返回文件内容）：
 
 | 项目版本 | 平台 | 状态 |
 |---|---|---|
-| 1.2.0 | Windows 11 x64 | 已测试 |
-| 1.2.0 | Windows 10 x64 | 未测试 |
-| 1.2.0 | macOS / Linux | 未测试（未构建） |
+| 1.3.0 | Windows 11 x64 | 已测试 |
+| 1.3.0 | Windows 10 x64 | 未测试 |
+| 1.3.0 | macOS / Linux | 未测试（未构建） |
 
 ## 项目结构
 

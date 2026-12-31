@@ -41,3 +41,11 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("Disk Sniffer 启动失败");
 }
+#[cfg(test)]
+mod negative_ci_probe {
+    #[test]
+    fn should_fail_for_negative_verification() {
+        let x = std::hint::black_box(1);
+        assert_eq!(x, 2);
+    }
+}

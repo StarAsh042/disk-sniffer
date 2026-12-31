@@ -457,7 +457,9 @@ impl QueryApi {
             .iter()
             .filter(|(_, s)| s.state != ScanPhase::Scanning)
             .min_by_key(|(id, _)| {
-                id.strip_prefix("mcp-").and_then(|s| s.parse::<u64>().ok()).unwrap_or(u64::MAX)
+                id.strip_prefix("mcp-")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(u64::MAX)
             })
             .map(|(id, _)| id.clone());
         if let Some(id) = oldest {
@@ -795,7 +797,9 @@ mod tests {
             .expect_err("含 .. 的越界路径必须被拒绝");
         assert!(matches!(err, McpError::Forbidden(_)), "{err:?}");
         // 合法路径仍可用
-        assert!(api.scan_directory(&allowed.to_string_lossy(), Some(1000)).is_ok());
+        assert!(api
+            .scan_directory(&allowed.to_string_lossy(), Some(1000))
+            .is_ok());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -806,7 +810,9 @@ mod tests {
         let api = QueryApi::new();
         let rooted = root.to_string_lossy().into_owned();
         for _ in 0..12 {
-            let s = api.scan_directory(&rooted, Some(30_000)).expect("扫描应成功");
+            let s = api
+                .scan_directory(&rooted, Some(30_000))
+                .expect("扫描应成功");
             assert_eq!(s.state, ScanPhase::Done);
         }
         // 容量 8：淘汰 mcp-0..mcp-3，保留 mcp-4..mcp-11
@@ -817,7 +823,10 @@ mod tests {
             );
         }
         for i in 4..12u64 {
-            assert!(api.status(&format!("mcp-{i}")).is_ok(), "较新会话 mcp-{i} 应保留");
+            assert!(
+                api.status(&format!("mcp-{i}")).is_ok(),
+                "较新会话 mcp-{i} 应保留"
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -827,10 +836,15 @@ mod tests {
     fn audit_on_complete_persists_bytes_and_summary_counts() {
         let root = fixture("disk-sniffer-mcp-status");
         let api = QueryApi::new();
-        let s = api.scan_directory(&root.to_string_lossy(), Some(30_000)).unwrap();
+        let s = api
+            .scan_directory(&root.to_string_lossy(), Some(30_000))
+            .unwrap();
         assert_eq!(s.state, ScanPhase::Done);
 
-        let sink = StatusSink { scans: api.scans.clone(), session_id: s.session_id.clone() };
+        let sink = StatusSink {
+            scans: api.scans.clone(),
+            session_id: s.session_id.clone(),
+        };
         sink.on_complete(&ScanSummary {
             session_id: s.session_id.clone(),
             root_id: 0,

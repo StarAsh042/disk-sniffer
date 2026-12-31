@@ -398,7 +398,10 @@ fn is_excluded_under(path: &Path, root: &Path, excludes: &[String]) -> bool {
         &path_comps[root_comps.len()..]
     };
     let path_str = path.to_string_lossy().to_lowercase();
-    let root_str = root.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    let root_str = root
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
     excludes.iter().any(|raw| {
         let pat = raw.trim().trim_end_matches(['\\', '/']).to_lowercase();
         if pat.is_empty() {
@@ -423,7 +426,7 @@ fn is_excluded_under(path: &Path, root: &Path, excludes: &[String]) -> bool {
             rel.starts_with(&pat_comps)
         } else {
             let name = normalize_component(&pat);
-            rel.iter().any(|c| *c == name)
+            rel.contains(&name)
         }
     })
 }
@@ -1174,7 +1177,9 @@ mod tests {
         let st = Arc::new(SessionScanState::new());
         *st.engine.lock().unwrap() = crate::state::ScanEngine::Walk;
         *st.excludes.lock().unwrap() = excludes.to_vec();
-        let sink = Arc::new(CollectSink { summary: StdMutex::new(None) });
+        let sink = Arc::new(CollectSink {
+            summary: StdMutex::new(None),
+        });
         let dyn_sink: Arc<dyn ScanSink> = sink.clone();
         run_scan_with_sink(
             "audit".into(),
@@ -1182,7 +1187,12 @@ mod tests {
             root.to_string_lossy().into_owned(),
             dyn_sink,
         );
-        let summary = sink.summary.lock().unwrap().clone().expect("应收到完成事件");
+        let summary = sink
+            .summary
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("应收到完成事件");
         let tree = st.tree.lock().unwrap().clone().expect("应发布树");
         (summary, tree)
     }
@@ -1215,8 +1225,14 @@ mod tests {
         let lo = up.to_lowercase();
         assert!(is_volume_root(Path::new(&up)), "{up} 应为卷根");
         assert!(is_volume_root(Path::new(&lo)), "小写 {lo} 也应识别为卷根");
-        assert!(disk_free_for(Path::new(&lo)).is_some(), "小写卷根应能取到可用空间");
-        assert!(disk_used_for(Path::new(&up)).is_some(), "大写卷根应能取到已用空间");
+        assert!(
+            disk_free_for(Path::new(&lo)).is_some(),
+            "小写卷根应能取到可用空间"
+        );
+        assert!(
+            disk_used_for(Path::new(&up)).is_some(),
+            "大写卷根应能取到已用空间"
+        );
         if Path::new("C:\\").exists() {
             assert!(is_volume_root(Path::new("c:\\")), "小写 c:\\ 应为卷根");
         }
@@ -1344,31 +1360,21 @@ fn scan_inner(
     let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
     let fd = failed_dirs.clone();
     let ex = excludes.clone();
-<<<<<<< HEAD
+    let root_for_ex = root.clone();
     let walk =
         jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
             // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
             // 命中排除规则的条目不计数也不深入；读失败的条目丢弃并登记其父目录
             children.retain(|e| match e {
-                Ok(de) => !de.file_type().is_symlink() && !is_excluded(&de.path(), &ex),
+                Ok(de) => {
+                    !de.file_type().is_symlink()
+                        && !is_excluded_under(&de.path(), &root_for_ex, &ex)
+                }
                 Err(_) => {
                     if let Ok(mut set) = fd.lock() {
                         set.insert(path.to_path_buf());
                     }
                     false
-=======
-    let root_for_ex = root.clone();
-    let walk = jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
-        // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
-        // 命中排除规则的条目不计数也不深入；读失败的条目丢弃并登记其父目录
-        children.retain(|e| match e {
-            Ok(de) => {
-                !de.file_type().is_symlink() && !is_excluded_under(&de.path(), &root_for_ex, &ex)
-            }
-            Err(_) => {
-                if let Ok(mut set) = fd.lock() {
-                    set.insert(path.to_path_buf());
->>>>>>> b9ff5e6 (fix(audit): minimal fixes for D1-D12 (mft bounds/sparse/parent, layout cap, scan excludes/case, preview root validation, mcp traversal/eviction/status))
                 }
             });
         });

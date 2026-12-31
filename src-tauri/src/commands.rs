@@ -793,7 +793,10 @@ mod tests {
         use tauri::Manager;
         let app = tauri::test::mock_app();
         app.manage(Arc::new(AppState::new()));
-        let st = app.state::<Arc<AppState>>().inner().session("audit-session");
+        let st = app
+            .state::<Arc<AppState>>()
+            .inner()
+            .session("audit-session");
         *st.tree.lock().unwrap() = Some(Tree {
             arena: Arc::new(vec![crate::state::Node {
                 name: "root".into(),
@@ -821,7 +824,11 @@ mod tests {
             1,
         ));
         assert!(bad.is_err(), "越界 root_id 应返回 Err");
-        assert_eq!(*st.preview_root.lock().unwrap(), 0, "越界 root_id 不应写入预览根");
+        assert_eq!(
+            *st.preview_root.lock().unwrap(),
+            0,
+            "越界 root_id 不应写入预览根"
+        );
     }
 
     /// validate_preview_root 直接单测：0 合法，len 与 len+1 越界。

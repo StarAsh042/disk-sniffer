@@ -77,9 +77,7 @@ fn apply_fixup(buf: &mut [u8]) -> Option<()> {
     let check = [buf[usa_off], buf[usa_off + 1]];
     let sector = buf.len() / (usa_cnt - 1);
     for i in 1..usa_cnt {
-        let Some(pos) = (i * sector).checked_sub(2) else {
-            return None;
-        };
+        let pos = (i * sector).checked_sub(2)?;
         if pos + 2 > buf.len() {
             return None;
         }
@@ -886,7 +884,7 @@ mod tests {
         rec[22..24].copy_from_slice(&1u16.to_le_bytes()); // in-use
         rec[24..28].copy_from_slice(&1024u32.to_le_bytes()); // used
         rec[28..32].copy_from_slice(&1024u32.to_le_bytes()); // alloc
-        // attr1 @56：驻留 ATTR_DATA，len=952，value_len/value_off 均为 0
+                                                             // attr1 @56：驻留 ATTR_DATA，len=952，value_len/value_off 均为 0
         rec[56..60].copy_from_slice(&ATTR_DATA.to_le_bytes());
         rec[60..64].copy_from_slice(&952u32.to_le_bytes());
         // attr2 @1008：len=16 的短属性，只有 16 字节头、没有属性体
@@ -979,7 +977,9 @@ mod tests {
         let st = Arc::new(SessionScanState::new());
         *st.engine.lock().unwrap() = ScanEngine::Walk;
         *st.excludes.lock().unwrap() = excludes.to_vec();
-        let sink = Arc::new(CollectSink { summary: StdMutex::new(None) });
+        let sink = Arc::new(CollectSink {
+            summary: StdMutex::new(None),
+        });
         let dyn_sink: Arc<dyn ScanSink> = sink.clone();
         run_scan_with_sink(
             "audit".into(),
@@ -987,7 +987,12 @@ mod tests {
             root.to_string_lossy().into_owned(),
             dyn_sink,
         );
-        let summary = sink.summary.lock().unwrap().clone().expect("应收到完成事件");
+        let summary = sink
+            .summary
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("应收到完成事件");
         let tree = st.tree.lock().unwrap().clone().expect("应发布树");
         (summary, tree.arena.clone())
     }
@@ -1015,14 +1020,62 @@ mod tests {
 
     fn parity_entries() -> Vec<MftEntry> {
         vec![
-            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
-            MftEntry { record: 100, parent: 5, name: "skip".into(), is_dir: true, size: 0 },
-            MftEntry { record: 101, parent: 100, name: "c.bin".into(), is_dir: false, size: 5 },
-            MftEntry { record: 102, parent: 5, name: "keepdir".into(), is_dir: true, size: 0 },
-            MftEntry { record: 103, parent: 102, name: "d.bin".into(), is_dir: false, size: 7 },
-            MftEntry { record: 104, parent: 5, name: "node_modules".into(), is_dir: true, size: 0 },
-            MftEntry { record: 105, parent: 104, name: "e.js".into(), is_dir: false, size: 3 },
-            MftEntry { record: 106, parent: 5, name: "a.bin".into(), is_dir: false, size: 10 },
+            MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 100,
+                parent: 5,
+                name: "skip".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 101,
+                parent: 100,
+                name: "c.bin".into(),
+                is_dir: false,
+                size: 5,
+            },
+            MftEntry {
+                record: 102,
+                parent: 5,
+                name: "keepdir".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 103,
+                parent: 102,
+                name: "d.bin".into(),
+                is_dir: false,
+                size: 7,
+            },
+            MftEntry {
+                record: 104,
+                parent: 5,
+                name: "node_modules".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 105,
+                parent: 104,
+                name: "e.js".into(),
+                is_dir: false,
+                size: 3,
+            },
+            MftEntry {
+                record: 106,
+                parent: 5,
+                name: "a.bin".into(),
+                is_dir: false,
+                size: 10,
+            },
         ]
     }
 
@@ -1065,8 +1118,14 @@ mod tests {
             );
             let mft_files = mft_arena.iter().filter(|n| n.kind == Kind::File).count() as u64;
             let mft_dirs = mft_arena.iter().filter(|n| n.kind == Kind::Dir).count() as u64;
-            assert_eq!(summary.files, mft_files, "排除规则 {excludes:?} 下文件数不一致");
-            assert_eq!(summary.dirs, mft_dirs, "排除规则 {excludes:?} 下目录数不一致");
+            assert_eq!(
+                summary.files, mft_files,
+                "排除规则 {excludes:?} 下文件数不一致"
+            );
+            assert_eq!(
+                summary.dirs, mft_dirs,
+                "排除规则 {excludes:?} 下目录数不一致"
+            );
             assert_eq!(
                 summary.total_size, mft_arena[0].size,
                 "排除规则 {excludes:?} 下总大小不一致"

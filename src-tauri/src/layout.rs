@@ -781,7 +781,11 @@ mod tests {
         }
         arena[0].size = 30_000;
         let rects = layout(&arena, 0, 1280.0, 720.0, 3, 2000, false, false);
-        assert!(rects.len() <= 2000, "矩形数超过 max_rects 硬上限：{}", rects.len());
+        assert!(
+            rects.len() <= 2000,
+            "矩形数超过 max_rects 硬上限：{}",
+            rects.len()
+        );
     }
 
     #[test]

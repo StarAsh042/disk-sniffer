@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use schemars::JsonSchema;
-use serde::Serialize;
 use crate::scan::{self, ScanSink};
 use crate::state::{AppState, Kind, ScanProgress, ScanSummary, SessionScanState, Tree};
+use schemars::JsonSchema;
+use serde::Serialize;
 
 /// 默认单次响应条目上限。
 pub const DEFAULT_LIMIT: usize = 100;
@@ -49,7 +49,10 @@ impl McpError {
 impl fmt::Display for McpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            McpError::NotFound(m) | McpError::Invalid(m) | McpError::Forbidden(m) | McpError::Busy(m) => {
+            McpError::NotFound(m)
+            | McpError::Invalid(m)
+            | McpError::Forbidden(m)
+            | McpError::Busy(m) => {
                 write!(f, "{m}")
             }
         }
@@ -165,7 +168,11 @@ impl ScanSink for StatusSink {
     fn on_complete(&self, summary: &ScanSummary) {
         let mut scans = self.scans.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = scans.get_mut(&self.session_id) {
-            s.state = if summary.cancelled { ScanPhase::Cancelled } else { ScanPhase::Done };
+            s.state = if summary.cancelled {
+                ScanPhase::Cancelled
+            } else {
+                ScanPhase::Done
+            };
             s.files = summary.files;
             s.dirs = summary.dirs;
             s.total_size = summary.total_size;
@@ -209,7 +216,10 @@ impl QueryApi {
     }
 
     pub fn with_allowed_roots(roots: Vec<PathBuf>) -> Self {
-        Self { allowed_roots: roots, ..Self::new() }
+        Self {
+            allowed_roots: roots,
+            ..Self::new()
+        }
     }
 
     /// 启动一次扫描。最多等待 `wait_ms`（默认 10 秒）让扫描完成或先返回进行中的状态；
@@ -227,10 +237,10 @@ impl QueryApi {
         if st.scanning.load(Ordering::SeqCst) {
             return Err(McpError::Busy("该会话已有扫描正在进行".into()));
         }
-        self.scans
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.clone(), ScanStatus::new(session_id.clone(), path.to_string()));
+        self.scans.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            session_id.clone(),
+            ScanStatus::new(session_id.clone(), path.to_string()),
+        );
 
         st.cancel.store(false, Ordering::SeqCst);
         st.paused.store(false, Ordering::SeqCst);
@@ -272,7 +282,7 @@ impl QueryApi {
         let tree = self.tree(session_id)?;
         let root = &tree.arena[tree.root as usize];
         let mut top: Vec<Entry> = root.children.iter().map(|&c| entry(&tree, c)).collect();
-        top.sort_by(|a, b| b.size.cmp(&a.size));
+        top.sort_by_key(|a| std::cmp::Reverse(a.size));
         top.truncate(20);
         let free_bytes = root
             .children
@@ -313,13 +323,24 @@ impl QueryApi {
                     .cmp(&tree.arena[b as usize].name.to_lowercase())
             }),
             "size" => kids.sort_by(|&a, &b| {
-                tree.arena[b as usize].size.cmp(&tree.arena[a as usize].size)
+                tree.arena[b as usize]
+                    .size
+                    .cmp(&tree.arena[a as usize].size)
             }),
-            other => return Err(McpError::Invalid(format!("未知排序方式：{other}（size / name）"))),
+            other => {
+                return Err(McpError::Invalid(format!(
+                    "未知排序方式：{other}（size / name）"
+                )))
+            }
         }
         let limit = clamp_limit(limit);
         let offset = offset.unwrap_or(0);
-        Ok(kids.into_iter().skip(offset).take(limit).map(|c| entry(&tree, c)).collect())
+        Ok(kids
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|c| entry(&tree, c))
+            .collect())
     }
 
     /// 在整棵树里查找文件：名称通配符、后缀、大小区间可组合。
@@ -367,7 +388,11 @@ impl QueryApi {
     }
 
     /// 整棵树里最大的文件。
-    pub fn largest_files(&self, session_id: &str, limit: Option<usize>) -> Result<Vec<Entry>, McpError> {
+    pub fn largest_files(
+        &self,
+        session_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<Entry>, McpError> {
         let tree = self.tree(session_id)?;
         let limit = clamp_limit(limit);
         let mut files: Vec<Entry> = tree
@@ -377,7 +402,7 @@ impl QueryApi {
             .filter(|(_, n)| n.kind == Kind::File)
             .map(|(id, _)| entry(&tree, id as u32))
             .collect();
-        files.sort_by(|a, b| b.size.cmp(&a.size));
+        files.sort_by_key(|a| std::cmp::Reverse(a.size));
         files.truncate(limit);
         Ok(files)
     }
@@ -399,7 +424,9 @@ impl QueryApi {
             .ok_or_else(|| McpError::NotFound(format!("未知会话：{session_id}")))?;
         let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone();
         tree.ok_or_else(|| {
-            McpError::NotFound("扫描尚未完成，暂无可查询的树（先用 get_scan_status 查看进度）".into())
+            McpError::NotFound(
+                "扫描尚未完成，暂无可查询的树（先用 get_scan_status 查看进度）".into(),
+            )
         })
     }
 
@@ -407,7 +434,10 @@ impl QueryApi {
         if self.allowed_roots.is_empty() || self.allowed_roots.iter().any(|r| path_under(path, r)) {
             return Ok(());
         }
-        Err(McpError::Forbidden(format!("路径不在允许的根目录内：{}", path.display())))
+        Err(McpError::Forbidden(format!(
+            "路径不在允许的根目录内：{}",
+            path.display()
+        )))
     }
 
     /// 会话数超限时淘汰最旧的已完成会话（正在扫描的保留）。
@@ -442,7 +472,9 @@ fn path_under(path: &Path, root: &Path) -> bool {
     let r: Vec<_> = root.components().collect();
     p.len() >= r.len()
         && p.iter().zip(&r).all(|(a, b)| {
-            a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+            a.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
         })
 }
 
@@ -459,7 +491,9 @@ fn resolve(tree: &Tree, path: Option<&str>) -> Result<u32, McpError> {
         let r: Vec<_> = root.components().collect();
         if p.len() < r.len()
             || !p.iter().zip(&r).all(|(a, b)| {
-                a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+                a.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
             })
         {
             return Err(McpError::Forbidden(format!("路径不在扫描根内：{path}")));
@@ -482,7 +516,10 @@ fn resolve(tree: &Tree, path: Option<&str>) -> Result<u32, McpError> {
             .find(|&&c| tree.arena[c as usize].name.eq_ignore_ascii_case(&name))
             .copied();
         cur = found.ok_or_else(|| {
-            McpError::NotFound(format!("条目不存在：{name}（父节点 {}）", tree.arena[cur as usize].name))
+            McpError::NotFound(format!(
+                "条目不存在：{name}（父节点 {}）",
+                tree.arena[cur as usize].name
+            ))
         })?;
     }
     Ok(cur)
@@ -581,7 +618,9 @@ mod tests {
     fn scan_summary_and_status() {
         let root = fixture("disk-sniffer-mcp-summary");
         let api = QueryApi::new();
-        let s = api.scan_directory(&root.to_string_lossy(), Some(30_000)).unwrap();
+        let s = api
+            .scan_directory(&root.to_string_lossy(), Some(30_000))
+            .unwrap();
         assert_eq!(s.state, ScanPhase::Done);
         assert_eq!(s.files, 4);
         assert_eq!(s.total_size, 1000);
@@ -590,7 +629,10 @@ mod tests {
         let sum = api.summary(&s.session_id).unwrap();
         assert_eq!(sum.total_size, 1000);
         assert_eq!(sum.files, 4);
-        assert!(sum.top_entries.iter().any(|e| e.name == "sub" && e.size == 700));
+        assert!(sum
+            .top_entries
+            .iter()
+            .any(|e| e.name == "sub" && e.size == 700));
         assert!(api.status("nope").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -604,21 +646,39 @@ mod tests {
             .unwrap()
             .session_id;
         // 根：按大小降序，sub(700) 在 a/b 之前
-        let top = api.list_entries(&id, None, Some("size"), None, None).unwrap();
+        let top = api
+            .list_entries(&id, None, Some("size"), None, None)
+            .unwrap();
         assert_eq!(top[0].name, "sub");
         assert_eq!(top[0].size, 700);
         // 按名称排序
-        let by_name = api.list_entries(&id, None, Some("name"), None, None).unwrap();
+        let by_name = api
+            .list_entries(&id, None, Some("name"), None, None)
+            .unwrap();
         assert_eq!(by_name.first().unwrap().name, "a.txt");
         // 相对路径与绝对路径都能解析到同一节点
-        let rel = api.list_entries(&id, Some("sub"), None, None, None).unwrap();
+        let rel = api
+            .list_entries(&id, Some("sub"), None, None, None)
+            .unwrap();
         assert_eq!(rel.len(), 2);
-        let abs = api.list_entries(&id, Some(&root.join("sub").to_string_lossy()), None, None, None).unwrap();
+        let abs = api
+            .list_entries(
+                &id,
+                Some(&root.join("sub").to_string_lossy()),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         assert_eq!(abs.len(), 2);
         // 分页
-        let page = api.list_entries(&id, None, Some("size"), Some(1), Some(1)).unwrap();
+        let page = api
+            .list_entries(&id, None, Some("size"), Some(1), Some(1))
+            .unwrap();
         assert_eq!(page.len(), 1);
-        assert!(api.list_entries(&id, Some("missing"), None, None, None).is_err());
+        assert!(api
+            .list_entries(&id, Some("missing"), None, None, None)
+            .is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -626,16 +686,34 @@ mod tests {
     fn find_files_combines_filters() {
         let root = fixture("disk-sniffer-mcp-find");
         let api = QueryApi::new();
-        let id = api.scan_directory(&root.to_string_lossy(), Some(30_000)).unwrap().session_id;
+        let id = api
+            .scan_directory(&root.to_string_lossy(), Some(30_000))
+            .unwrap()
+            .session_id;
         let all = api.find_files(&id, None, None, None, None, None).unwrap();
         assert_eq!(all.matches.len(), 4);
-        let txt = api.find_files(&id, None, Some(&["txt".into(), ".jpg".into()]), None, None, None).unwrap();
+        let txt = api
+            .find_files(
+                &id,
+                None,
+                Some(&["txt".into(), ".jpg".into()]),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         assert_eq!(txt.matches.len(), 3);
-        let glob = api.find_files(&id, Some("*.TXT"), None, None, None, None).unwrap();
+        let glob = api
+            .find_files(&id, Some("*.TXT"), None, None, None, None)
+            .unwrap();
         assert_eq!(glob.matches.len(), 2, "通配符应大小写不敏感");
-        let big = api.find_files(&id, None, None, Some(300), None, None).unwrap();
+        let big = api
+            .find_files(&id, None, None, Some(300), None, None)
+            .unwrap();
         assert_eq!(big.matches.len(), 2, "≥300 字节：c.txt 与 d.bin");
-        let limited = api.find_files(&id, None, None, None, None, Some(2)).unwrap();
+        let limited = api
+            .find_files(&id, None, None, None, None, Some(2))
+            .unwrap();
         assert_eq!(limited.matches.len(), 2);
         assert!(limited.truncated);
         let _ = std::fs::remove_dir_all(&root);
@@ -645,7 +723,10 @@ mod tests {
     fn largest_files_are_sorted() {
         let root = fixture("disk-sniffer-mcp-largest");
         let api = QueryApi::new();
-        let id = api.scan_directory(&root.to_string_lossy(), Some(30_000)).unwrap().session_id;
+        let id = api
+            .scan_directory(&root.to_string_lossy(), Some(30_000))
+            .unwrap()
+            .session_id;
         let top = api.largest_files(&id, Some(2)).unwrap();
         assert_eq!(top.len(), 2);
         assert_eq!(top[0].name, "d.bin");
@@ -658,9 +739,13 @@ mod tests {
     fn allowed_roots_are_enforced() {
         let root = fixture("disk-sniffer-mcp-roots");
         let api = QueryApi::with_allowed_roots(vec![root.clone()]);
-        assert!(api.scan_directory(&root.to_string_lossy(), Some(1000)).is_ok());
+        assert!(api
+            .scan_directory(&root.to_string_lossy(), Some(1000))
+            .is_ok());
         let outside = std::env::temp_dir();
-        let err = api.scan_directory(&outside.to_string_lossy(), Some(1000)).unwrap_err();
+        let err = api
+            .scan_directory(&outside.to_string_lossy(), Some(1000))
+            .unwrap_err();
         assert!(matches!(err, McpError::Forbidden(_)), "{err:?}");
         let _ = std::fs::remove_dir_all(&root);
     }

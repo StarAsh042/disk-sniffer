@@ -107,7 +107,10 @@ impl StatusWriter {
     pub fn set_client(&self, name: &str, version: &str) {
         {
             let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            s.client = Some(ClientInfo { name: name.to_string(), version: version.to_string() });
+            s.client = Some(ClientInfo {
+                name: name.to_string(),
+                version: version.to_string(),
+            });
         }
         self.flush();
     }
@@ -159,7 +162,10 @@ mod tests {
             server_version: "1.0.0".into(),
             started_at: 1,
             last_seen: 2,
-            client: Some(ClientInfo { name: "dsh".into(), version: "0.2.3".into() }),
+            client: Some(ClientInfo {
+                name: "dsh".into(),
+                version: "0.2.3".into(),
+            }),
         };
         let json = serde_json::to_string(&s).unwrap();
         let back: McpStatus = serde_json::from_str(&json).unwrap();

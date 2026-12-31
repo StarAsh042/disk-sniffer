@@ -24,7 +24,12 @@ impl Client {
             .expect("启动 MCP 服务器");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Self { child, stdin, stdout, config_dir: config_dir.to_path_buf() }
+        Self {
+            child,
+            stdin,
+            stdout,
+            config_dir: config_dir.to_path_buf(),
+        }
     }
 
     fn send(&mut self, msg: Value) {
@@ -38,7 +43,8 @@ impl Client {
             let mut line = String::new();
             let n = self.stdout.read_line(&mut line).unwrap();
             assert!(n > 0, "服务器提前关闭了 stdout（等待 id={id}）");
-            let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("非 JSON-RPC 输出: {line:?} ({e})"));
+            let v: Value = serde_json::from_str(&line)
+                .unwrap_or_else(|e| panic!("非 JSON-RPC 输出: {line:?} ({e})"));
             if v.get("id").and_then(Value::as_u64) == Some(id) {
                 return v;
             }
@@ -69,7 +75,10 @@ fn stdio_handshake_lists_and_calls_tools() {
     }));
     let init = c.response(1);
     assert_eq!(init["result"]["serverInfo"]["name"], "disk-sniffer");
-    assert!(init["result"]["capabilities"]["tools"].is_object(), "应声明 tools 能力: {init}");
+    assert!(
+        init["result"]["capabilities"]["tools"].is_object(),
+        "应声明 tools 能力: {init}"
+    );
 
     c.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     c.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
@@ -103,7 +112,10 @@ fn stdio_handshake_lists_and_calls_tools() {
         "params": { "name": "scan_directory", "arguments": { "path": root.to_string_lossy() } }
     }));
     let scan = c.response(3);
-    assert_ne!(scan["result"]["isError"], true, "scan_directory 出错: {scan}");
+    assert_ne!(
+        scan["result"]["isError"], true,
+        "scan_directory 出错: {scan}"
+    );
     let scanned = &scan["result"]["structuredContent"];
     let session = scanned["sessionId"].as_str().expect("sessionId");
     assert_eq!(scanned["state"], "done");
@@ -114,7 +126,10 @@ fn stdio_handshake_lists_and_calls_tools() {
         "params": { "name": "get_largest_files", "arguments": { "sessionId": session, "limit": 1 } }
     }));
     let top = c.response(4);
-    assert_ne!(top["result"]["isError"], true, "get_largest_files 出错: {top}");
+    assert_ne!(
+        top["result"]["isError"], true,
+        "get_largest_files 出错: {top}"
+    );
     let first = &top["result"]["structuredContent"]["files"][0];
     assert_eq!(first["name"], "big.bin");
     assert_eq!(first["size"], 5000);
@@ -125,7 +140,10 @@ fn stdio_handshake_lists_and_calls_tools() {
         "params": { "name": "get_summary", "arguments": { "sessionId": "nope" } }
     }));
     let err = c.response(5);
-    assert_eq!(err["result"]["isError"], true, "未知会话应返回工具错误: {err}");
+    assert_eq!(
+        err["result"]["isError"], true,
+        "未知会话应返回工具错误: {err}"
+    );
 
     // 连接指示灯的数据源：状态心跳文件应存在、新鲜，并记录握手客户端
     let status_file = c.config_dir.join("mcp-status.json");
@@ -134,13 +152,19 @@ fn stdio_handshake_lists_and_calls_tools() {
         status = std::fs::read_to_string(&status_file)
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok());
-        if status.as_ref().is_some_and(|s| s["client"]["name"] == "mcp-test") {
+        if status
+            .as_ref()
+            .is_some_and(|s| s["client"]["name"] == "mcp-test")
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let status = status.expect("MCP 状态心跳文件应存在");
-    assert_eq!(status["client"]["name"], "mcp-test", "应记录握手客户端: {status}");
+    assert_eq!(
+        status["client"]["name"], "mcp-test",
+        "应记录握手客户端: {status}"
+    );
     assert_eq!(status["client"]["version"], "0.1");
     assert!(status["lastSeen"].as_u64().unwrap() > 0);
 

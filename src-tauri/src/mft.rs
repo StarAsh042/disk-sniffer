@@ -43,12 +43,24 @@ fn u32_at(b: &[u8], off: usize) -> u32 {
 }
 fn u64_at(b: &[u8], off: usize) -> u64 {
     u64::from_le_bytes([
-        b[off], b[off + 1], b[off + 2], b[off + 3], b[off + 4], b[off + 5], b[off + 6], b[off + 7],
+        b[off],
+        b[off + 1],
+        b[off + 2],
+        b[off + 3],
+        b[off + 4],
+        b[off + 5],
+        b[off + 6],
+        b[off + 7],
     ])
 }
 
 fn utf16(b: &[u8]) -> String {
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -146,7 +158,11 @@ pub fn parse_record(record: u64, buf: &[u8]) -> Option<MftEntry> {
         parent,
         name,
         is_dir,
-        size: if is_dir { 0 } else { data_size.unwrap_or(fname_size) },
+        size: if is_dir {
+            0
+        } else {
+            data_size.unwrap_or(fname_size)
+        },
     })
 }
 
@@ -195,7 +211,8 @@ pub fn parse_runs(data: &[u8]) -> Vec<(u64, u64, u64)> {
 /// 把 MFT 条目组织成 arena：从根目录广度优先，保证子节点下标大于父节点下标。
 /// `root_name` 是根节点显示名（如 `C:`）。
 pub fn build_arena(entries: Vec<MftEntry>, root_name: &str) -> VolumeTree {
-    let mut by_record: HashMap<u64, MftEntry> = entries.into_iter().map(|e| (e.record, e)).collect();
+    let mut by_record: HashMap<u64, MftEntry> =
+        entries.into_iter().map(|e| (e.record, e)).collect();
     by_record.remove(&ROOT_RECORD);
     let mut children: HashMap<u64, Vec<u64>> = HashMap::new();
     for (rec, e) in &by_record {
@@ -222,7 +239,9 @@ pub fn build_arena(entries: Vec<MftEntry>, root_name: &str) -> VolumeTree {
     while let Some((rec, parent_idx)) = queue.pop_front() {
         let kids = children.remove(&rec).unwrap_or_default();
         for c in kids {
-            let Some(e) = by_record.remove(&c) else { continue };
+            let Some(e) = by_record.remove(&c) else {
+                continue;
+            };
             let id = arena.len() as u32;
             arena.push(Node {
                 name: e.name,
@@ -245,7 +264,13 @@ pub fn build_arena(entries: Vec<MftEntry>, root_name: &str) -> VolumeTree {
     let errors = by_record.len() as u64;
     // 大小沿父链聚合（arena 顺序保证子节点在父节点之后）
     aggregate_sizes(&mut arena);
-    VolumeTree { arena, root: 0, files, dirs, errors }
+    VolumeTree {
+        arena,
+        root: 0,
+        files,
+        dirs,
+        errors,
+    }
 }
 
 /// 在已建好的 arena 上应用排除规则（名称匹配任意层级，或相对卷根的路径前缀），
@@ -285,7 +310,12 @@ fn prune_excluded(arena: Vec<Node>, root_path: &str, excludes: &[String]) -> Vec
         // 目录大小清零后重新聚合（原 arena 已聚合过，直接再加会重复计数）；
         // children 必须清空重建，否则旧的子 id 会和新 id 一起留下，同一子树被画两次
         let size = if n.kind == Kind::Dir { 0 } else { n.size };
-        kept.push(Node { parent, size, children: Vec::new(), ..n });
+        kept.push(Node {
+            parent,
+            size,
+            children: Vec::new(),
+            ..n
+        });
         if let Some(p) = parent {
             kept[p as usize].children.push(id);
         }
@@ -298,7 +328,11 @@ fn prune_excluded(arena: Vec<Node>, root_path: &str, excludes: &[String]) -> Vec
 fn resolve_prefix(arena: &[Node], root_path: &str, pat: &str) -> Option<u32> {
     let p = pat.trim().trim_end_matches(['\\', '/']).to_lowercase();
     let root = root_path.trim_end_matches(['\\', '/']).to_lowercase();
-    let rel = if p.starts_with(&root) { &p[root.len()..] } else { p.as_str() };
+    let rel = if p.starts_with(&root) {
+        &p[root.len()..]
+    } else {
+        p.as_str()
+    };
     let mut cur = 0u32;
     for comp in rel.split(['\\', '/']).filter(|c| !c.is_empty()) {
         let comp = comp.trim_end_matches(':');
@@ -386,7 +420,7 @@ mod volume {
         let mut ret = 0u32;
         let ok = unsafe {
             DeviceIoControl(
-                f.as_raw_handle() as *mut core::ffi::c_void,
+                f.as_raw_handle(),
                 FSCTL_GET_NTFS_VOLUME_DATA,
                 std::ptr::null_mut(),
                 0,
@@ -622,11 +656,41 @@ mod tests {
     #[test]
     fn builds_arena_from_records() {
         let entries = vec![
-            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
-            MftEntry { record: 100, parent: 5, name: "dir".into(), is_dir: true, size: 0 },
-            MftEntry { record: 101, parent: 100, name: "big.bin".into(), is_dir: false, size: 500 },
-            MftEntry { record: 102, parent: 5, name: "small.txt".into(), is_dir: false, size: 300 },
-            MftEntry { record: 103, parent: 999, name: "orphan".into(), is_dir: false, size: 1 },
+            MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 100,
+                parent: 5,
+                name: "dir".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 101,
+                parent: 100,
+                name: "big.bin".into(),
+                is_dir: false,
+                size: 500,
+            },
+            MftEntry {
+                record: 102,
+                parent: 5,
+                name: "small.txt".into(),
+                is_dir: false,
+                size: 300,
+            },
+            MftEntry {
+                record: 103,
+                parent: 999,
+                name: "orphan".into(),
+                is_dir: false,
+                size: 1,
+            },
         ];
         let t = build_arena(entries, "C:");
         assert_eq!(t.root, 0);
@@ -648,12 +712,48 @@ mod tests {
     #[test]
     fn excludes_prune_subtrees() {
         let entries = vec![
-            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
-            MftEntry { record: 100, parent: 5, name: "skip".into(), is_dir: true, size: 0 },
-            MftEntry { record: 101, parent: 100, name: "a.bin".into(), is_dir: false, size: 400 },
-            MftEntry { record: 102, parent: 5, name: "keep.bin".into(), is_dir: false, size: 100 },
-            MftEntry { record: 103, parent: 5, name: "keepdir".into(), is_dir: true, size: 0 },
-            MftEntry { record: 104, parent: 103, name: "b.bin".into(), is_dir: false, size: 200 },
+            MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 100,
+                parent: 5,
+                name: "skip".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 101,
+                parent: 100,
+                name: "a.bin".into(),
+                is_dir: false,
+                size: 400,
+            },
+            MftEntry {
+                record: 102,
+                parent: 5,
+                name: "keep.bin".into(),
+                is_dir: false,
+                size: 100,
+            },
+            MftEntry {
+                record: 103,
+                parent: 5,
+                name: "keepdir".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 104,
+                parent: 103,
+                name: "b.bin".into(),
+                is_dir: false,
+                size: 200,
+            },
         ];
         let t = build_arena(entries.clone(), "C:");
         assert_eq!(t.arena[0].size, 700);
@@ -667,7 +767,9 @@ mod tests {
         // 路径前缀规则：C:\keepdir 整棵子树消失
         let t2 = build_arena(entries, "C:");
         let pruned2 = prune_excluded(t2.arena, "C:\\", &["C:\\keepdir".into()]);
-        assert!(pruned2.iter().all(|n| n.name != "keepdir" && n.name != "b.bin"));
+        assert!(pruned2
+            .iter()
+            .all(|n| n.name != "keepdir" && n.name != "b.bin"));
         assert_eq!(pruned2[0].size, 500);
         for (i, n) in pruned2.iter().enumerate() {
             if let Some(p) = n.parent {
@@ -675,19 +777,33 @@ mod tests {
             }
             // children 必须是重建后的新 id：不能残留旧 id（否则同一子树会被画两次）
             for &c in &n.children {
-                assert_eq!(pruned2[c as usize].parent, Some(i as u32), "children 里有陈旧 id");
+                assert_eq!(
+                    pruned2[c as usize].parent,
+                    Some(i as u32),
+                    "children 里有陈旧 id"
+                );
             }
             assert_eq!(
                 n.children.len(),
-                pruned2.iter().filter(|m| m.parent == Some(i as u32)).count(),
+                pruned2
+                    .iter()
+                    .filter(|m| m.parent == Some(i as u32))
+                    .count(),
                 "children 数与实际子节点数不一致"
             );
         }
 
         // 空规则原样返回
-        let t3 = build_arena(vec![
-            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
-        ], "C:");
+        let t3 = build_arena(
+            vec![MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            }],
+            "C:",
+        );
         assert_eq!(prune_excluded(t3.arena, "C:\\", &[]).len(), 1);
     }
 
@@ -727,7 +843,11 @@ mod tests {
             }
             // 剪枝重建后 children 不能残留旧 id（否则同一子树会被画两次）
             for &c in &n.children {
-                assert_eq!(t.arena[c as usize].parent, Some(i as u32), "children 里有陈旧 id");
+                assert_eq!(
+                    t.arena[c as usize].parent,
+                    Some(i as u32),
+                    "children 里有陈旧 id"
+                );
             }
         }
     }

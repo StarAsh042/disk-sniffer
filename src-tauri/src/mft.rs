@@ -77,7 +77,9 @@ fn apply_fixup(buf: &mut [u8]) -> Option<()> {
     let check = [buf[usa_off], buf[usa_off + 1]];
     let sector = buf.len() / (usa_cnt - 1);
     for i in 1..usa_cnt {
-        let pos = i * sector - 2;
+        let Some(pos) = (i * sector).checked_sub(2) else {
+            return None;
+        };
         if pos + 2 > buf.len() {
             return None;
         }
@@ -104,9 +106,8 @@ pub fn parse_record(record: u64, buf: &[u8]) -> Option<MftEntry> {
     apply_fixup(&mut fixed)?;
     let used = (u32_at(&fixed, 24) as usize).min(fixed.len());
     let mut off = u16_at(&fixed, 20) as usize;
-    let mut best_name: Option<(u8, String)> = None;
+    let mut best_name: Option<(u8, String, u64)> = None;
     let mut fname_size = 0u64;
-    let mut parent = 0u64;
     let mut data_size: Option<u64> = None;
     while off + 16 <= used {
         let typ = u32_at(&fixed, off);
@@ -120,39 +121,44 @@ pub fn parse_record(record: u64, buf: &[u8]) -> Option<MftEntry> {
         let non_res = fixed[off + 8];
         let name_len = fixed[off + 9] as usize;
         if typ == ATTR_FILE_NAME && non_res == 0 {
-            let vlen = u32_at(&fixed, off + 16) as usize;
-            let voff = u16_at(&fixed, off + 20) as usize;
-            if voff + vlen <= len && vlen >= 66 {
-                let v = &fixed[off + voff..off + voff + vlen];
-                parent = u64_at(v, 0) & FILE_REF_MASK;
-                fname_size = u64_at(v, 48);
-                let nlen = v[64] as usize;
-                let ns = v[65];
-                if 66 + nlen * 2 <= v.len() {
-                    let name = utf16(&v[66..66 + nlen * 2]);
-                    // 命名空间优先级：Win32&DOS > Win32 > POSIX > DOS
-                    let pri = match ns {
-                        3 => 3,
-                        1 => 2,
-                        0 => 1,
-                        _ => 0,
-                    };
-                    if best_name.as_ref().is_none_or(|(p, _)| pri > *p) {
-                        best_name = Some((pri, name));
+            // 属性体至少要有 vlen/voff 两个字段（头 16 + 8 字节）
+            if len >= 24 {
+                let vlen = u32_at(&fixed, off + 16) as usize;
+                let voff = u16_at(&fixed, off + 20) as usize;
+                if voff + vlen <= len && vlen >= 66 {
+                    let v = &fixed[off + voff..off + voff + vlen];
+                    let ref_parent = u64_at(v, 0) & FILE_REF_MASK;
+                    fname_size = u64_at(v, 48);
+                    let nlen = v[64] as usize;
+                    let ns = v[65];
+                    if 66 + nlen * 2 <= v.len() {
+                        let name = utf16(&v[66..66 + nlen * 2]);
+                        // 命名空间优先级：Win32&DOS > Win32 > POSIX > DOS
+                        let pri = match ns {
+                            3 => 3,
+                            1 => 2,
+                            0 => 1,
+                            _ => 0,
+                        };
+                        if best_name.as_ref().is_none_or(|(p, _, _)| pri > *p) {
+                            best_name = Some((pri, name, ref_parent));
+                        }
                     }
                 }
             }
         } else if typ == ATTR_DATA && name_len == 0 {
             let size = if non_res == 0 {
-                u32_at(&fixed, off + 16) as u64
+                (len >= 20).then(|| u32_at(&fixed, off + 16) as u64)
             } else {
-                u64_at(&fixed, off + 48)
+                (len >= 56).then(|| u64_at(&fixed, off + 48))
             };
-            data_size = Some(data_size.map_or(size, |s| s.max(size)));
+            if let Some(size) = size {
+                data_size = Some(data_size.map_or(size, |s| s.max(size)));
+            }
         }
         off += len;
     }
-    let (_, name) = best_name?;
+    let (_, name, parent) = best_name?;
     Some(MftEntry {
         record,
         parent,
@@ -180,7 +186,7 @@ pub fn parse_runs(data: &[u8]) -> Vec<(u64, u64, u64)> {
         }
         let len_size = (header & 0x0F) as usize;
         let off_size = (header >> 4) as usize;
-        if len_size == 0 || off_size == 0 || i + len_size + off_size > data.len() {
+        if len_size == 0 || i + len_size + off_size > data.len() {
             break;
         }
         let mut len = 0u64;
@@ -188,6 +194,11 @@ pub fn parse_runs(data: &[u8]) -> Vec<(u64, u64, u64)> {
             len |= (data[i + j] as u64) << (8 * j);
         }
         i += len_size;
+        if off_size == 0 {
+            // 稀疏段：不分配 LCN（不产生 extent），但 VCN 照常推进
+            vcn += len;
+            continue;
+        }
         let mut raw = 0u64;
         for j in 0..off_size {
             raw |= (data[i + j] as u64) << (8 * j);

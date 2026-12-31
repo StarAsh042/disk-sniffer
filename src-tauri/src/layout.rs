@@ -193,6 +193,9 @@ fn recurse(
     // 排列顺序：普通条目按大小降序在前；可用空间、不可访问不论大小都固定排在末尾
     kids.sort_by(|a, b| a.rank.cmp(&b.rank).then(b.size.cmp(&a.size)));
     for (cid, r) in squarify(&kids, ix, iy, iw, ih) {
+        if out.len() >= max_rects {
+            break;
+        }
         recurse(
             arena,
             cid,

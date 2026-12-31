@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -81,6 +81,8 @@ pub struct ScanStatus {
     pub files: u64,
     pub dirs: u64,
     pub bytes: u64,
+    pub errors: u64,
+    pub skipped: u64,
     pub current: String,
     pub total_size: u64,
     pub duration_ms: u64,
@@ -96,6 +98,8 @@ impl ScanStatus {
             files: 0,
             dirs: 0,
             bytes: 0,
+            errors: 0,
+            skipped: 0,
             current: String::new(),
             total_size: 0,
             duration_ms: 0,
@@ -175,6 +179,9 @@ impl ScanSink for StatusSink {
             };
             s.files = summary.files;
             s.dirs = summary.dirs;
+            s.bytes = summary.total_size;
+            s.errors = summary.errors;
+            s.skipped = summary.skipped;
             s.total_size = summary.total_size;
             s.duration_ms = summary.duration_ms;
             s.current = String::new();
@@ -296,8 +303,8 @@ impl QueryApi {
             total_size: root.size,
             files: status.files,
             dirs: status.dirs,
-            errors: 0,
-            skipped: 0,
+            errors: status.errors,
+            skipped: status.skipped,
             free_bytes,
             top_entries: top,
         })
@@ -449,7 +456,9 @@ impl QueryApi {
         let oldest = scans
             .iter()
             .filter(|(_, s)| s.state != ScanPhase::Scanning)
-            .min_by_key(|(id, _)| id.parse::<u64>().unwrap_or(u64::MAX))
+            .min_by_key(|(id, _)| {
+                id.strip_prefix("mcp-").and_then(|s| s.parse::<u64>().ok()).unwrap_or(u64::MAX)
+            })
             .map(|(id, _)| id.clone());
         if let Some(id) = oldest {
             scans.remove(&id);
@@ -468,6 +477,14 @@ fn clamp_limit(limit: Option<usize>) -> usize {
 
 /// `path` 是否位于 `root` 之下（Windows 路径大小写不敏感）。
 fn path_under(path: &Path, root: &Path) -> bool {
+    // 任何一段是 ".." 都视为越界（词法比较前必须拒绝，否则 root/../outside 会通过）
+    if path
+        .components()
+        .chain(root.components())
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
     let p: Vec<_> = path.components().collect();
     let r: Vec<_> = root.components().collect();
     p.len() >= r.len()

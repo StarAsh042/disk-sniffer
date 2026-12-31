@@ -18,12 +18,24 @@ use crate::state::{
     Kind, Node, ScanProgress, ScanSummary, SessionScanState, Tree, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
 };
 
+/// 路径前缀比较，大小写不敏感（Windows 盘符/挂载点大小写任意）。
+fn starts_with_ignore_case(path: &Path, prefix: &Path) -> bool {
+    let p: Vec<_> = path.components().collect();
+    let r: Vec<_> = prefix.components().collect();
+    p.len() >= r.len()
+        && p.iter().zip(&r).all(|(a, b)| {
+            a.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+        })
+}
+
 /// 按路径前缀匹配所在卷（取最长匹配），返回可用空间快照。
 fn disk_free_for(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .iter()
-        .filter(|d| path.starts_with(d.mount_point()))
+        .filter(|d| starts_with_ignore_case(path, d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space())
 }
@@ -33,7 +45,7 @@ fn disk_used_for(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .iter()
-        .filter(|d| path.starts_with(d.mount_point()))
+        .filter(|d| starts_with_ignore_case(path, d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.total_space() - d.available_space())
 }
@@ -49,7 +61,7 @@ fn is_volume_root(path: &Path) -> bool {
         d.mount_point()
             .to_string_lossy()
             .trim_end_matches(['\\', '/'])
-            == norm
+            .eq_ignore_ascii_case(&norm)
     })
 }
 
@@ -150,7 +162,7 @@ fn prelist_root(
             }
         };
         let path = entry.path();
-        if is_excluded(&path, excludes) {
+        if is_excluded_under(&path, root, excludes) {
             continue;
         }
         let Ok(md) = std::fs::symlink_metadata(&path) else {
@@ -355,30 +367,71 @@ fn display_name(p: &Path) -> String {
         .unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
-/// 命中排除规则：条目名（任意层级）或路径前缀，大小写不敏感。
-/// 规则里带路径分隔符 / 盘符时按路径前缀匹配，否则按任意一级的名称匹配。
-fn is_excluded(path: &Path, excludes: &[String]) -> bool {
+/// 规范化单个路径分量：去盘符冒号、转小写。
+fn normalize_component(comp: &str) -> String {
+    comp.trim_end_matches(':').to_lowercase()
+}
+
+/// 路径的规范化小写分量序列。
+fn path_components_lower(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|c| normalize_component(&c.as_os_str().to_string_lossy()))
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// 命中排除规则，且只匹配扫描根之下的条目：扫描根自身及其祖先目录名不参与匹配。
+/// 名称规则匹配根下任意一级名称；带分隔符 / 盘符的规则按相对扫描根的路径前缀匹配。
+fn is_excluded_under(path: &Path, root: &Path, excludes: &[String]) -> bool {
     if excludes.is_empty() {
         return false;
     }
+    let path_comps = path_components_lower(path);
+    let root_comps = path_components_lower(root);
+    let rel: &[String] = if root_comps.is_empty() {
+        // 未提供扫描根：沿用整条路径匹配（兼容旧调用）
+        &path_comps[..]
+    } else {
+        if path_comps.len() <= root_comps.len() || !path_comps.starts_with(&root_comps) {
+            return false;
+        }
+        &path_comps[root_comps.len()..]
+    };
     let path_str = path.to_string_lossy().to_lowercase();
-    let components: Vec<String> = path
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .collect();
+    let root_str = root.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
     excludes.iter().any(|raw| {
         let pat = raw.trim().trim_end_matches(['\\', '/']).to_lowercase();
         if pat.is_empty() {
             return false;
         }
         if pat.contains('\\') || pat.contains('/') || pat.contains(':') {
-            path_str == pat
-                || path_str.starts_with(&format!("{pat}\\"))
-                || path_str.starts_with(&format!("{pat}/"))
+            if root_comps.is_empty() {
+                return path_str == pat
+                    || path_str.starts_with(&format!("{pat}\\"))
+                    || path_str.starts_with(&format!("{pat}/"));
+            }
+            let rest = if !root_str.is_empty() && pat.starts_with(&root_str) {
+                &pat[root_str.len()..]
+            } else {
+                pat.as_str()
+            };
+            let pat_comps: Vec<String> = rest
+                .split(['\\', '/'])
+                .map(normalize_component)
+                .filter(|c| !c.is_empty())
+                .collect();
+            rel.starts_with(&pat_comps)
         } else {
-            components.iter().any(|c| c == &pat)
+            let name = normalize_component(&pat);
+            rel.iter().any(|c| *c == name)
         }
     })
+}
+
+/// 兼容旧调用：不限定扫描根（整条路径参与匹配）。仅供测试与旧语义回归使用。
+#[cfg(test)]
+fn is_excluded(path: &Path, excludes: &[String]) -> bool {
+    is_excluded_under(path, Path::new(""), excludes)
 }
 
 /// 扫描入口（运行在独立线程）。泛型化运行时以便集成测试使用 mock 运行时；
@@ -1291,6 +1344,7 @@ fn scan_inner(
     let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
     let fd = failed_dirs.clone();
     let ex = excludes.clone();
+<<<<<<< HEAD
     let walk =
         jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
             // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
@@ -1302,6 +1356,19 @@ fn scan_inner(
                         set.insert(path.to_path_buf());
                     }
                     false
+=======
+    let root_for_ex = root.clone();
+    let walk = jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
+        // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
+        // 命中排除规则的条目不计数也不深入；读失败的条目丢弃并登记其父目录
+        children.retain(|e| match e {
+            Ok(de) => {
+                !de.file_type().is_symlink() && !is_excluded_under(&de.path(), &root_for_ex, &ex)
+            }
+            Err(_) => {
+                if let Ok(mut set) = fd.lock() {
+                    set.insert(path.to_path_buf());
+>>>>>>> b9ff5e6 (fix(audit): minimal fixes for D1-D12 (mft bounds/sparse/parent, layout cap, scan excludes/case, preview root validation, mcp traversal/eviction/status))
                 }
             });
         });

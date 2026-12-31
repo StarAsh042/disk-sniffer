@@ -157,12 +157,40 @@ jobs:
       - name: Npm audit
         run: npm audit --omit=dev
 
+  manifest:
+    name: manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Verify signed release manifest
+        run: |
+          if [ ! -f latest.json ]; then
+            echo 'latest.json not present; skipping manifest verification'
+            exit 0
+          fi
+          if [ ! -f latest.json.sig ]; then
+            echo '::warning::latest.json exists without latest.json.sig; skipping signature verification'
+            exit 0
+          fi
+          node scripts/release-meta.mjs verify
+          version=$(node -p "require('./latest.json').version")
+          tag="v$version"
+          node scripts/release-meta.mjs check --manifest latest.json --version "$version" --repo "$GITHUB_REPOSITORY" --tag "$tag"
+
   ci:
     name: ci
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [frontend, rust, tauri-build, audit]
+    needs: [frontend, rust, tauri-build, audit, manifest]
     steps:
       - name: Aggregate result
         env:

@@ -1,4 +1,4 @@
-name: Publish Update Manifest
+name: Verify Published Manifest
 
 on:
   release:
@@ -6,79 +6,76 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish the signed manifest for (e.g. v1.3.1)"
+        description: "Release tag to verify (e.g. v1.3.1)"
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: publish-manifest-${{ github.event.release.tag_name || inputs.tag }}
+  group: verify-manifest-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    runs-on: windows-latest
+  verify:
+    name: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Checkout main
-        uses: actions/checkout@v4
+      - name: Checkout release tag
+        uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
           fetch-depth: 0
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Setup Node (from .nvmrc)
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version-file: .nvmrc
 
-      - name: Verify published release and push manifest to main
-        shell: pwsh
+      - name: Verify published release and signed manifest (read-only)
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $tag = "$env:RELEASE_TAG".Trim()
-          if (-not $tag) { throw "缺少发布 tag" }
-          $version = $tag.TrimStart('v')
-          $rel = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw "查询 Release $tag 失败" }
-          if ($rel.draft) { throw "Release $tag 仍为草稿，拒绝发布清单" }
-          if ($rel.prerelease) { throw "Release $tag 为预发布，拒绝发布清单" }
-          $conf = Get-Content src-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json
-          if ($conf.version -ne $version) { throw "tag $tag 与 tauri.conf.json version $($conf.version) 不一致" }
-          $tmp = Join-Path $env:RUNNER_TEMP "manifest"
-          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern latest.json --pattern latest.json.sig --dir $tmp --clobber
-          if ($LASTEXITCODE -ne 0) { throw "下载清单资产失败" }
-          node scripts/release-meta.mjs verify --manifest (Join-Path $tmp "latest.json") --sig (Join-Path $tmp "latest.json.sig")
-          if ($LASTEXITCODE -ne 0) { throw "清单签名校验失败" }
-          $manifest = Get-Content (Join-Path $tmp "latest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-          if ($manifest.version -ne $version) { throw "清单 version $($manifest.version) 与 tag $tag 不一致" }
-          $assets = @($manifest.assets)
-          $asset = $assets | Where-Object { ([string]$_.name).ToLowerInvariant().EndsWith("setup.exe") } | Select-Object -First 1
-          if (-not $asset) { throw "清单中没有 setup.exe 资产" }
-          $name = [string]$asset.name
-          if (-not $name -or $name.Length -gt 128 -or $name -match '[/\\:]' -or $name.Contains('..')) { throw "清单资产名不合法: $name" }
-          $expectedUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$name"
-          if ([string]$asset.url -ne $expectedUrl) { throw "清单资产 URL 不合法: $($asset.url)，期望 $expectedUrl" }
-          $assetDir = Join-Path $env:RUNNER_TEMP "asset"
-          New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
-          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $assetDir --clobber
-          if ($LASTEXITCODE -ne 0) { throw "下载安装包资产失败" }
-          $file = Get-ChildItem -Path $assetDir -Filter *-setup.exe | Select-Object -First 1
-          if (-not $file) { throw "未能从 Release $tag 下载安装包 $name" }
-          $actualSha = (Get-FileHash -Algorithm SHA256 -Path $file.FullName).Hash.ToLowerInvariant()
-          if ($actualSha -ne ([string]$asset.sha256).ToLowerInvariant()) { throw "安装包 sha256 不匹配：实际 $actualSha，清单 $($asset.sha256)" }
-          Copy-Item (Join-Path $tmp "latest.json") ./latest.json -Force
-          Copy-Item (Join-Path $tmp "latest.json.sig") ./latest.json.sig -Force
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add latest.json latest.json.sig
-          if ($LASTEXITCODE -ne 0) { throw "git add 失败" }
-          git diff --cached --quiet --exit-code
-          if ($LASTEXITCODE -eq 0) { Write-Host "latest.json 未变化，跳过提交"; exit 0 }
-          git commit -m "chore: publish signed update manifest $version"
-          if ($LASTEXITCODE -ne 0) { throw "git commit 失败" }
-          git push origin HEAD:main
-          if ($LASTEXITCODE -ne 0) { throw "git push 到 main 失败" }
+          set -euo pipefail
+          tag="$(printf '%s' "$RELEASE_TAG" | tr -d '\r\n')"
+          if [ -z "$tag" ]; then echo "缺少发布 tag" >&2; exit 1; fi
+          version="${tag#v}"
+          if [ "$version" = "$tag" ]; then echo "tag 必须以 v 开头: $tag" >&2; exit 1; fi
+          rel_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+          draft=$(printf '%s' "$rel_json" | jq -r '.draft')
+          pre=$(printf '%s' "$rel_json" | jq -r '.prerelease')
+          if [ "$draft" != "false" ]; then echo "Release $tag 仍为草稿，拒绝校验" >&2; exit 1; fi
+          if [ "$pre" != "false" ]; then echo "Release $tag 为预发布，拒绝校验" >&2; exit 1; fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "tag $tag 的提交不在 main 上" >&2
+            exit 1
+          fi
+          node scripts/check-versions.mjs --tag "$tag"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern latest.json --pattern latest.json.sig --dir "$tmp" --clobber
+          node scripts/release-meta.mjs verify --manifest "$tmp/latest.json" --sig "$tmp/latest.json.sig"
+          node scripts/release-meta.mjs check --manifest "$tmp/latest.json" --version "$version" --repo "$GITHUB_REPOSITORY" --tag "$tag"
+          asset_dir="$tmp/assets"
+          mkdir -p "$asset_dir"
+          while IFS=$'\t' read -r name sha; do
+            [ -n "$name" ] || continue
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$asset_dir" --clobber
+            actual=$(sha256sum "$asset_dir/$name" | awk '{print $1}')
+            if [ "$actual" != "$sha" ]; then
+              echo "资产 $name sha256 不匹配: 实际 $actual 清单 $sha" >&2
+              exit 1
+            fi
+            echo "verified asset $name ($actual)"
+          done < <(jq -r '.assets[] | [.name, .sha256] | @tsv' "$tmp/latest.json")
+          {
+            echo "### Update manifest verified"
+            echo "- tag: \`$tag\`"
+            echo "- version: \`$version\`"
+            jq -r '.assets[] | "- asset \`" + .name + "\` sha256 \`" + .sha256 + "\`"' "$tmp/latest.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "published manifest verification passed for $tag"

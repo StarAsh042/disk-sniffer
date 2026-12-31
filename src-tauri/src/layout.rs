@@ -48,6 +48,7 @@ struct R {
     h: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn layout(
     arena: &[Node],
     root: u32,
@@ -61,8 +62,19 @@ pub fn layout(
     let mut out = Vec::new();
     let parent_size = arena[root as usize].size;
     recurse(
-        arena, root, 0.0, 0.0, width, height, 0, parent_size, max_depth, max_rects, show_free,
-        show_unaccessible, &mut out,
+        arena,
+        root,
+        0.0,
+        0.0,
+        width,
+        height,
+        0,
+        parent_size,
+        max_depth,
+        max_rects,
+        show_free,
+        show_unaccessible,
+        &mut out,
     );
     out
 }
@@ -125,7 +137,11 @@ fn recurse(
             } else {
                 n.size
             };
-            Item { id: c, size, rank: trailing_rank(n.kind) }
+            Item {
+                id: c,
+                size,
+                rank: trailing_rank(n.kind),
+            }
         })
         .collect();
     // 待扫描目录（扫描开始时预列、尚未开始扫描，大小未知）需要占位才能可见：
@@ -178,8 +194,19 @@ fn recurse(
     kids.sort_by(|a, b| a.rank.cmp(&b.rank).then(b.size.cmp(&a.size)));
     for (cid, r) in squarify(&kids, ix, iy, iw, ih) {
         recurse(
-            arena, cid, r.x, r.y, r.w, r.h, depth + 1, node.size, max_depth, max_rects, show_free,
-            show_unaccessible, out,
+            arena,
+            cid,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            depth + 1,
+            node.size,
+            max_depth,
+            max_rects,
+            show_free,
+            show_unaccessible,
+            out,
         );
     }
 }
@@ -317,7 +344,11 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
         }
         let horiz = rw >= rh;
         let span = if horiz { rw } else { rh };
-        let mut row = Row { items: Vec::new(), area: 0.0, span };
+        let mut row = Row {
+            items: Vec::new(),
+            area: 0.0,
+            span,
+        };
         let mut best = f64::INFINITY;
         while i < slots.len() {
             let slot = slots[i];
@@ -352,7 +383,11 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
             let a = slot.area;
             let mut with_it = row.items.clone();
             with_it.push(slot);
-            let cur_score = if empty { 0.0 } else { row_score(&row.items, row.area, span, unit) };
+            let cur_score = if empty {
+                0.0
+            } else {
+                row_score(&row.items, row.area, span, unit)
+            };
             let real = rows.iter().rposition(|r| r.shows_real());
             // 当前行只剩看不见的发丝条目：并回上一个普通行——它们反正看不见，
             // 留着反而会在铺矩形时因不足半像素被整行丢掉
@@ -365,10 +400,16 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
                     continue 'rows;
                 }
             }
-            let real_score = real.map_or(0.0, |k| row_score(&rows[k].items, rows[k].area, rows[k].span, unit));
+            let real_score = real.map_or(0.0, |k| {
+                row_score(&rows[k].items, rows[k].area, rows[k].span, unit)
+            });
             // 当前行提交后剩余矩形的长边：伪块另起一行时只有这块地方可用
             let t = row.thickness();
-            let next_span = if horiz { rw.max(rh - t) } else { rh.max(rw - t) };
+            let next_span = if horiz {
+                rw.max(rh - t)
+            } else {
+                rh.max(rw - t)
+            };
             let alone = block_score(a, a, next_span, unit);
             // 排在它之后的伪块（通常是个头更小的不可访问块）能落在哪一行取决于它的去处，
             // 所以评估时要连它们一起算，免得它给自己挑了好位置，却把追随者挤成细条。
@@ -384,7 +425,10 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
                 }
             };
             if !empty {
-                consider(row_score(&with_all, row.area + a + f_area, span, unit).max(real_score), Spot::Cur);
+                consider(
+                    row_score(&with_all, row.area + a + f_area, span, unit).max(real_score),
+                    Spot::Cur,
+                );
             }
             if let Some(k) = real {
                 let last = &rows[k];
@@ -412,7 +456,10 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
                 } else if row.shows_real() {
                     // 当前行有看得见的普通条目：它自己也算尾部的一部分，另起一行时保持原样
                     consider(
-                        cur_score.max(real_score).max(alone).max(followers_cost(false)),
+                        cur_score
+                            .max(real_score)
+                            .max(alone)
+                            .max(followers_cost(false)),
                         Spot::New,
                     );
                     tail.pop();
@@ -426,7 +473,10 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
                     );
                     tail.push(slot);
                     tail.extend_from_slice(followers);
-                    consider(row_score(&tail, tail_area + a + f_area, last.span, unit), Spot::MergeJoin);
+                    consider(
+                        row_score(&tail, tail_area + a + f_area, last.span, unit),
+                        Spot::MergeJoin,
+                    );
                 } else {
                     consider(to_real.max(cur_score), Spot::LastReal);
                     consider(cur_score.max(real_score).max(alone), Spot::New);
@@ -434,7 +484,9 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
             } else {
                 consider(cur_score.max(alone), Spot::New);
             }
-            let Some((_, spot)) = choice else { unreachable!() };
+            let Some((_, spot)) = choice else {
+                unreachable!()
+            };
             match spot {
                 Spot::Cur => {
                     row.items = with_it;
@@ -497,7 +549,15 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
             let mut cx = rx;
             for s in &row.items {
                 let cw = s.area / t;
-                out.push((s.id, R { x: cx, y: ry, w: cw, h: t }));
+                out.push((
+                    s.id,
+                    R {
+                        x: cx,
+                        y: ry,
+                        w: cw,
+                        h: t,
+                    },
+                ));
                 cx += cw;
             }
             ry += t;
@@ -506,7 +566,15 @@ fn squarify(items: &[Item], x: f64, y: f64, w: f64, h: f64) -> Vec<(u32, R)> {
             let mut cy = ry;
             for s in &row.items {
                 let ch = s.area / t;
-                out.push((s.id, R { x: rx, y: cy, w: t, h: ch }));
+                out.push((
+                    s.id,
+                    R {
+                        x: rx,
+                        y: cy,
+                        w: t,
+                        h: ch,
+                    },
+                ));
                 cy += ch;
             }
             rx += t;
@@ -522,7 +590,11 @@ fn item_ratio(a: f64, total: f64, span: f64) -> f64 {
         return f64::INFINITY;
     }
     let x = a * span * span / (total * total);
-    if x > 1.0 { x } else { 1.0 / x }
+    if x > 1.0 {
+        x
+    } else {
+        1.0 / x
+    }
 }
 
 /// 一行矩形里最差的长宽比。不足半像素宽的条目看不见，不计——否则一根发丝
@@ -571,10 +643,24 @@ mod tests {
     use crate::state::aggregate_sizes;
 
     fn dir(name: &str, parent: Option<u32>, children: Vec<u32>) -> Node {
-        Node { name: name.into(), parent, kind: Kind::Dir, size: 0, children, pending: false }
+        Node {
+            name: name.into(),
+            parent,
+            kind: Kind::Dir,
+            size: 0,
+            children,
+            pending: false,
+        }
     }
     fn file(name: &str, parent: u32, size: u64) -> Node {
-        Node { name: name.into(), parent: Some(parent), kind: Kind::File, size, children: vec![], pending: false }
+        Node {
+            name: name.into(),
+            parent: Some(parent),
+            kind: Kind::File,
+            size,
+            children: vec![],
+            pending: false,
+        }
     }
 
     #[test]
@@ -597,7 +683,10 @@ mod tests {
         assert!(!rects.is_empty());
         for r in &rects {
             assert!(r.x >= -0.01 && r.y >= -0.01, "rect out of bounds: {r:?}");
-            assert!(r.x + r.w <= 1000.01 && r.y + r.h <= 800.01, "rect out of bounds: {r:?}");
+            assert!(
+                r.x + r.w <= 1000.01 && r.y + r.h <= 800.01,
+                "rect out of bounds: {r:?}"
+            );
             assert!(r.w > 0.0 && r.h > 0.0);
         }
         // 根的直接子块面积之和应约等于根的内面积
@@ -616,22 +705,65 @@ mod tests {
     #[test]
     fn free_and_unaccessible_kinds_filter() {
         let mut arena = vec![
-            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 30_000_000, children: vec![1, 2, 3], pending: false },
-            Node { name: "files".into(), parent: Some(0), kind: Kind::Dir, size: 30_000_000, children: vec![4], pending: false },
-            Node { name: "可用空间".into(), parent: Some(0), kind: Kind::Free, size: 50_000_000, children: vec![], pending: false },
-            Node { name: "不可访问".into(), parent: Some(0), kind: Kind::Unaccessible, size: 0, children: vec![], pending: false },
-            Node { name: "f".into(), parent: Some(1), kind: Kind::File, size: 30_000_000, children: vec![], pending: false },
+            Node {
+                name: "root".into(),
+                parent: None,
+                kind: Kind::Dir,
+                size: 30_000_000,
+                children: vec![1, 2, 3],
+                pending: false,
+            },
+            Node {
+                name: "files".into(),
+                parent: Some(0),
+                kind: Kind::Dir,
+                size: 30_000_000,
+                children: vec![4],
+                pending: false,
+            },
+            Node {
+                name: "可用空间".into(),
+                parent: Some(0),
+                kind: Kind::Free,
+                size: 50_000_000,
+                children: vec![],
+                pending: false,
+            },
+            Node {
+                name: "不可访问".into(),
+                parent: Some(0),
+                kind: Kind::Unaccessible,
+                size: 0,
+                children: vec![],
+                pending: false,
+            },
+            Node {
+                name: "f".into(),
+                parent: Some(1),
+                kind: Kind::File,
+                size: 30_000_000,
+                children: vec![],
+                pending: false,
+            },
         ];
         // 可用空间不参与聚合：根大小保持 30M（scan.rs 增量聚合语义）
 
         // 关闭两个开关：伪节点完全不出现
         let rects = layout(&arena, 0, 800.0, 600.0, 2, 10000, false, false);
-        assert!(rects.iter().all(|r| r.kind != Kind::Free && r.kind != Kind::Unaccessible));
+        assert!(rects
+            .iter()
+            .all(|r| r.kind != Kind::Free && r.kind != Kind::Unaccessible));
 
         // 打开开关：两者出现；不可访问获得最小可见面积
         let rects = layout(&arena, 0, 800.0, 600.0, 2, 10000, true, true);
-        let free = rects.iter().find(|r| r.kind == Kind::Free).expect("free 应显示");
-        let unacc = rects.iter().find(|r| r.kind == Kind::Unaccessible).expect("unaccessible 应显示");
+        let free = rects
+            .iter()
+            .find(|r| r.kind == Kind::Free)
+            .expect("free 应显示");
+        let unacc = rects
+            .iter()
+            .find(|r| r.kind == Kind::Unaccessible)
+            .expect("unaccessible 应显示");
         assert!(free.w * free.h > 100.0);
         assert!(unacc.w * unacc.h > 100.0, "不可访问应获得最小可见面积");
         let _ = &mut arena;
@@ -656,7 +788,11 @@ mod tests {
         let rects = layout(&arena, 0, 1024.0, 768.0, 3, 2500, true, true);
         // 顶层三个子块面积之和 ≈ 根的内面积（空目录也占位）
         let inner_area = (1024.0 - PAD_SIDE * 2.0) * (768.0 - PAD_TOP - PAD_SIDE);
-        let top: f64 = rects.iter().filter(|r| r.depth == 1).map(|r| r.w * r.h).sum();
+        let top: f64 = rects
+            .iter()
+            .filter(|r| r.depth == 1)
+            .map(|r| r.w * r.h)
+            .sum();
         assert!((top - inner_area).abs() / inner_area < 0.02);
         for r in &rects {
             assert!(r.w.is_finite() && r.h.is_finite() && r.w > 0.0 && r.h > 0.0);
@@ -666,10 +802,14 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn title_strip_fits_largest_adaptive_label() {
         // 前端标签字号上限 14px（块高 / 3，限 9–14）；名称行 = 上边距 2 + 行高 1.33 × 字号
         const LABEL_MAX: f64 = 14.0;
-        assert!(2.0 + LABEL_MAX * 1.33 <= PAD_TOP, "标题条放不下最大字号的名称行");
+        assert!(
+            2.0 + LABEL_MAX * 1.33 <= PAD_TOP,
+            "标题条放不下最大字号的名称行"
+        );
         // 可展开子块的目录最小高度对应的字号必须已是上限：字号在展开后不会溢出标题条
         let min_expanding_h = PAD_TOP + MIN_INNER_H + PAD_SIDE;
         assert!((min_expanding_h / 3.0).round() >= LABEL_MAX);
@@ -706,7 +846,12 @@ mod tests {
             pending: true,
         };
         // 扫描刚开始：一级目录全部待扫描、大小未知 → 平分面积，且标记为待扫描
-        let arena = vec![dir("root", None, vec![1, 2, 3]), pend("a"), pend("b"), pend("c")];
+        let arena = vec![
+            dir("root", None, vec![1, 2, 3]),
+            pend("a"),
+            pend("b"),
+            pend("c"),
+        ];
         let rects = layout(&arena, 0, 800.0, 600.0, 2, 10_000, false, false);
         let top: Vec<&RectNode> = rects.iter().filter(|r| r.depth == 1).collect();
         assert_eq!(top.len(), 3);
@@ -714,7 +859,10 @@ mod tests {
         let areas: Vec<f64> = top.iter().map(|r| r.w * r.h).collect();
         let avg = areas.iter().sum::<f64>() / 3.0;
         for a in &areas {
-            assert!((a - avg).abs() / avg < 0.05, "待扫描目录应平分面积: {areas:?}");
+            assert!(
+                (a - avg).abs() / avg < 0.05,
+                "待扫描目录应平分面积: {areas:?}"
+            );
         }
 
         // a 已开始扫描（100MB），b 仍待扫描 → b 按「已开始的兄弟」平均值占位，与 a 等大
@@ -738,7 +886,11 @@ mod tests {
         ];
         let rects = layout(&arena, 0, 800.0, 600.0, 2, 10_000, false, false);
         let big = rects.iter().find(|r| r.id == 3).unwrap();
-        let total: f64 = rects.iter().filter(|r| r.depth == 1).map(|r| r.w * r.h).sum();
+        let total: f64 = rects
+            .iter()
+            .filter(|r| r.depth == 1)
+            .map(|r| r.w * r.h)
+            .sum();
         let frac = big.w * big.h / total;
         assert!((frac - 0.5).abs() < 0.05, "文件占比应接近一半: {frac}");
 
@@ -759,26 +911,44 @@ mod tests {
         arena[0].size = 300_000_000_000;
         let rects = layout(&arena, 0, 800.0, 600.0, 2, 10_000, true, false);
         let free = rects.iter().find(|r| r.kind == Kind::Free).unwrap();
-        let total: f64 = rects.iter().filter(|r| r.depth == 1).map(|r| r.w * r.h).sum();
+        let total: f64 = rects
+            .iter()
+            .filter(|r| r.depth == 1)
+            .map(|r| r.w * r.h)
+            .sum();
         let frac = free.w * free.h / total;
         assert!((frac - 0.5).abs() < 0.05, "可用空间占比应接近一半: {frac}");
     }
 
     /// 一级目录规模的条目：12 个从大到小（合计 26750），即 recurse 排好序后传入的样子
-    const LEVEL1: [u64; 12] = [10_000, 6_000, 4_000, 2_500, 1_500, 1_000, 600, 400, 300, 200, 150, 100];
+    const LEVEL1: [u64; 12] = [
+        10_000, 6_000, 4_000, 2_500, 1_500, 1_000, 600, 400, 300, 200, 150, 100,
+    ];
 
     /// 末尾可选挂上可用空间（rank 1）与不可访问（rank 2）
     fn items(sizes: &[u64], free: Option<u64>, unacc: Option<u64>) -> Vec<Item> {
         let mut v: Vec<Item> = sizes
             .iter()
             .enumerate()
-            .map(|(i, s)| Item { id: i as u32, size: *s, rank: 0 })
+            .map(|(i, s)| Item {
+                id: i as u32,
+                size: *s,
+                rank: 0,
+            })
             .collect();
         if let Some(f) = free {
-            v.push(Item { id: v.len() as u32, size: f, rank: 1 });
+            v.push(Item {
+                id: v.len() as u32,
+                size: f,
+                rank: 1,
+            });
         }
         if let Some(u) = unacc {
-            v.push(Item { id: v.len() as u32, size: u, rank: 2 });
+            v.push(Item {
+                id: v.len() as u32,
+                size: u,
+                rank: 2,
+            });
         }
         v
     }
@@ -786,11 +956,21 @@ mod tests {
     /// squarify 的输出必须恰好铺满矩形：面积和相等、互不重叠、不越界
     fn assert_tiles(rects: &[(u32, R)], x: f64, y: f64, w: f64, h: f64) {
         let sum: f64 = rects.iter().map(|r| r.1.w * r.1.h).sum();
-        assert!((sum - w * h).abs() <= 1e-6 * w * h, "面积和 {sum} != {}", w * h);
+        assert!(
+            (sum - w * h).abs() <= 1e-6 * w * h,
+            "面积和 {sum} != {}",
+            w * h
+        );
         for (_, r) in rects {
-            assert!(r.w.is_finite() && r.h.is_finite() && r.w > 0.0 && r.h > 0.0, "非法尺寸 {r:?}");
+            assert!(
+                r.w.is_finite() && r.h.is_finite() && r.w > 0.0 && r.h > 0.0,
+                "非法尺寸 {r:?}"
+            );
             assert!(r.x >= x - 1e-6 && r.y >= y - 1e-6, "越界 {r:?}");
-            assert!(r.x + r.w <= x + w + 1e-6 && r.y + r.h <= y + h + 1e-6, "越界 {r:?}");
+            assert!(
+                r.x + r.w <= x + w + 1e-6 && r.y + r.h <= y + h + 1e-6,
+                "越界 {r:?}"
+            );
         }
         for (i, (_, a)) in rects.iter().enumerate() {
             for (_, b) in &rects[i + 1..] {
@@ -806,16 +986,28 @@ mod tests {
     /// 伪块必须排在所有普通条目之后
     fn assert_trailing(rects: &[(u32, R)], list: &[Item]) {
         let pos = |id: u32| {
-            rects.iter().position(|r| r.0 == id).unwrap_or_else(|| panic!("节点 {id} 没有出现"))
+            rects
+                .iter()
+                .position(|r| r.0 == id)
+                .unwrap_or_else(|| panic!("节点 {id} 没有出现"))
         };
-        let last_real = list.iter().filter(|it| it.rank == 0).map(|it| pos(it.id)).max().unwrap();
+        let last_real = list
+            .iter()
+            .filter(|it| it.rank == 0)
+            .map(|it| pos(it.id))
+            .max()
+            .unwrap();
         for it in list.iter().filter(|it| it.rank > 0) {
             assert!(pos(it.id) > last_real, "伪块 {} 排在了普通条目之前", it.id);
         }
     }
 
     fn rect_of(rects: &[(u32, R)], id: u32) -> R {
-        rects.iter().find(|r| r.0 == id).unwrap_or_else(|| panic!("节点 {id} 没有出现")).1
+        rects
+            .iter()
+            .find(|r| r.0 == id)
+            .unwrap_or_else(|| panic!("节点 {id} 没有出现"))
+            .1
     }
 
     #[test]
@@ -837,15 +1029,24 @@ mod tests {
                 .map(|(_, r)| if wide { r.y + r.h } else { r.x + r.w })
                 .fold(0.0, f64::max);
             if wide {
-                assert!(free.y >= real_edge - 1e-6, "可用空间应在所有普通条目下方: {free:?}");
+                assert!(
+                    free.y >= real_edge - 1e-6,
+                    "可用空间应在所有普通条目下方: {free:?}"
+                );
                 assert!(free.w >= w - 1e-6, "可用空间应铺满整行: {free:?}");
             } else {
-                assert!(free.x >= real_edge - 1e-6, "可用空间应在所有普通条目右侧: {free:?}");
+                assert!(
+                    free.x >= real_edge - 1e-6,
+                    "可用空间应在所有普通条目右侧: {free:?}"
+                );
                 assert!(free.h >= h - 1e-6, "可用空间应铺满整列: {free:?}");
             }
             // 不可访问只占约 0.5% 面积，挤不进可用空间那一行：就近并入最后一个普通行，
             // 而不是独自落成一条细线
-            assert!(unacc.w.min(unacc.h) >= 30.0, "不可访问被拉成了细条: {unacc:?}");
+            assert!(
+                unacc.w.min(unacc.h) >= 30.0,
+                "不可访问被拉成了细条: {unacc:?}"
+            );
         }
     }
 
@@ -859,12 +1060,25 @@ mod tests {
         assert_tiles(&rects, 0.0, 0.0, 1276.0, 696.0);
         assert_trailing(&rects, &list);
         let pos = |id: u32| rects.iter().position(|r| r.0 == id).unwrap();
-        assert!(pos(n - 1) < pos(n) && pos(n) < pos(n + 1), "末尾顺序应为 普通 → 可用空间 → 不可访问");
-        let (last, free, unacc) = (rect_of(&rects, n - 1), rect_of(&rects, n), rect_of(&rects, n + 1));
+        assert!(
+            pos(n - 1) < pos(n) && pos(n) < pos(n + 1),
+            "末尾顺序应为 普通 → 可用空间 → 不可访问"
+        );
+        let (last, free, unacc) = (
+            rect_of(&rects, n - 1),
+            rect_of(&rects, n),
+            rect_of(&rects, n + 1),
+        );
         let same_row = |a: R, b: R| (a.y - b.y).abs() < 1e-6 && (a.h - b.h).abs() < 1e-6;
-        assert!(same_row(free, last), "可用空间应与最后的普通条目同行: {free:?}");
+        assert!(
+            same_row(free, last),
+            "可用空间应与最后的普通条目同行: {free:?}"
+        );
         assert!(same_row(unacc, free), "不可访问应与可用空间同行: {unacc:?}");
-        assert!(free.w.min(free.h) >= 30.0 && unacc.w.min(unacc.h) >= 30.0, "{free:?} {unacc:?}");
+        assert!(
+            free.w.min(free.h) >= 30.0 && unacc.w.min(unacc.h) >= 30.0,
+            "{free:?} {unacc:?}"
+        );
 
         // 可用空间偏大（约占两成）：它带着最后几个小方块独占一行，不可访问跟在这一行末尾
         let list = items(&LEVEL1, Some(4_000), Some(133));
@@ -873,13 +1087,20 @@ mod tests {
         assert_trailing(&rects, &list);
         let (free, unacc) = (rect_of(&rects, n), rect_of(&rects, n + 1));
         assert!(same_row(unacc, free), "不可访问应与可用空间同行: {unacc:?}");
-        assert!(unacc.x >= free.x + free.w - 1e-6, "不可访问应排在可用空间之后");
-        assert!(free.w.min(free.h) >= 60.0 && unacc.w.min(unacc.h) >= 30.0, "{free:?} {unacc:?}");
+        assert!(
+            unacc.x >= free.x + free.w - 1e-6,
+            "不可访问应排在可用空间之后"
+        );
+        assert!(
+            free.w.min(free.h) >= 60.0 && unacc.w.min(unacc.h) >= 30.0,
+            "{free:?} {unacc:?}"
+        );
     }
 
     /// 贴近真实磁盘的一级条目（MB）：几个大目录、几个中等目录、一堆很小的根文件
-    const C_DRIVE: [u64; 15] =
-        [120_000, 35_000, 25_000, 16_000, 8_000, 6_000, 6_000, 3_000, 500, 8, 4, 1, 0, 0, 0];
+    const C_DRIVE: [u64; 15] = [
+        120_000, 35_000, 25_000, 16_000, 8_000, 6_000, 6_000, 3_000, 500, 8, 4, 1, 0, 0, 0,
+    ];
 
     #[test]
     fn free_block_thickens_a_hairline_tail_row() {
@@ -890,22 +1111,42 @@ mod tests {
         assert_tiles(&rects, 0.0, 0.0, 1276.0, 696.0);
         let pos = |id: u32| rects.iter().position(|r| r.0 == id).unwrap();
         let last_real = (0..12u32).map(pos).max().unwrap();
-        assert!(last_real < pos(15) && pos(15) < pos(16), "末尾顺序应为 普通 → 可用空间 → 不可访问");
+        assert!(
+            last_real < pos(15) && pos(15) < pos(16),
+            "末尾顺序应为 普通 → 可用空间 → 不可访问"
+        );
         let (mid, free, unacc) = (rect_of(&rects, 7), rect_of(&rects, 15), rect_of(&rects, 16));
         assert!(mid.h >= 60.0, "中等条目仍被挤成细行: {mid:?}");
         let same_row = |a: R, b: R| (a.y - b.y).abs() < 1e-6 && (a.h - b.h).abs() < 1e-6;
-        assert!(same_row(free, mid) && same_row(unacc, free), "{mid:?} {free:?} {unacc:?}");
+        assert!(
+            same_row(free, mid) && same_row(unacc, free),
+            "{mid:?} {free:?} {unacc:?}"
+        );
         assert!(free.x >= mid.x + mid.w - 1e-6, "可用空间应排在普通条目之后");
-        assert!(unacc.w.min(unacc.h) >= 30.0, "不可访问被拉成了细条: {unacc:?}");
+        assert!(
+            unacc.w.min(unacc.h) >= 30.0,
+            "不可访问被拉成了细条: {unacc:?}"
+        );
     }
 
     #[test]
     fn hairline_entries_do_not_block_trailing_blocks() {
         // 零大小条目不参与布局；看得见的普通条目全在前，伪块在后
-        let real: Vec<u64> = vec![900_000, 400_000, 250_000, 120_000, 60_000, 30_000, 12_000, 5_000, 900, 300, 40, 6, 0, 0];
+        let real: Vec<u64> = vec![
+            900_000, 400_000, 250_000, 120_000, 60_000, 30_000, 12_000, 5_000, 900, 300, 40, 6, 0,
+            0,
+        ];
         let mut list = items(&real, Some(1_500_000), Some(8_000));
-        list.push(Item { id: 16, size: 8_000, rank: 2 });
-        list.push(Item { id: 17, size: 8_000, rank: 2 });
+        list.push(Item {
+            id: 16,
+            size: 8_000,
+            rank: 2,
+        });
+        list.push(Item {
+            id: 17,
+            size: 8_000,
+            rank: 2,
+        });
         let rects = squarify(&list, 0.0, 0.0, 1276.0, 696.0);
         assert_tiles(&rects, 0.0, 0.0, 1276.0, 696.0);
         let pos = |id: u32| rects.iter().position(|r| r.0 == id);
@@ -921,17 +1162,29 @@ mod tests {
             .max()
             .unwrap();
         let free = rect_of(&rects, 14);
-        assert!(pos(14).unwrap() > last_real, "可用空间应排在看得见的普通条目之后");
-        assert!(free.w >= 1270.0 && free.y + free.h >= 696.0 - 1e-6, "可用空间应独占最后一行: {free:?}");
+        assert!(
+            pos(14).unwrap() > last_real,
+            "可用空间应排在看得见的普通条目之后"
+        );
+        assert!(
+            free.w >= 1270.0 && free.y + free.h >= 696.0 - 1e-6,
+            "可用空间应独占最后一行: {free:?}"
+        );
         // 三个不可访问块挤不进可用空间那一行：并入最后一个普通行，且不成细条
         let mut xs = Vec::new();
         for id in [15u32, 16, 17] {
             let r = rect_of(&rects, id);
-            assert!(pos(id).unwrap() > last_real, "不可访问应排在看得见的普通条目之后");
+            assert!(
+                pos(id).unwrap() > last_real,
+                "不可访问应排在看得见的普通条目之后"
+            );
             assert!(r.w.min(r.h) >= 30.0, "不可访问被拉成了细条: {r:?}");
             xs.push(r.x);
         }
-        assert!(xs[0] < xs[1] && xs[1] < xs[2], "不可访问之间应保持先后: {xs:?}");
+        assert!(
+            xs[0] < xs[1] && xs[1] < xs[2],
+            "不可访问之间应保持先后: {xs:?}"
+        );
     }
 
     #[test]
@@ -944,23 +1197,40 @@ mod tests {
         assert_trailing(&rects, &list);
         let smallest = rect_of(&rects, LEVEL1.len() as u32 - 1);
         let free = rect_of(&rects, LEVEL1.len() as u32);
-        assert!(smallest.w.min(smallest.h) >= 15.0, "最小的普通条目被挤成细条: {smallest:?}");
-        assert!(free.y >= smallest.y + smallest.h - 1e-6, "可用空间应在最后一行: {free:?}");
+        assert!(
+            smallest.w.min(smallest.h) >= 15.0,
+            "最小的普通条目被挤成细条: {smallest:?}"
+        );
+        assert!(
+            free.y >= smallest.y + smallest.h - 1e-6,
+            "可用空间应在最后一行: {free:?}"
+        );
     }
 
     #[test]
     fn hairline_leftover_row_is_merged_not_dropped() {
         // 最后一个普通条目独自成行，只有 0.26px 高：铺矩形时不足半像素的行会被整行丢掉。
         // 现在它先并回上一个普通行，面积不缺、不可访问块落在这一行末尾
-        let real: [u64; 19] = [1000, 600, 400, 250, 150, 100, 60, 40, 30, 20, 15, 10, 8, 6, 5, 4, 3, 2, 1];
+        let real: [u64; 19] = [
+            1000, 600, 400, 250, 150, 100, 60, 40, 30, 20, 15, 10, 8, 6, 5, 4, 3, 2, 1,
+        ];
         let list = items(&real, None, Some(13));
         let rects = squarify(&list, 0.0, 0.0, 1276.0, 696.0);
         assert_tiles(&rects, 0.0, 0.0, 1276.0, 696.0);
         assert_trailing(&rects, &list);
         let (prev, last, unacc) = (rect_of(&rects, 6), rect_of(&rects, 18), rect_of(&rects, 19));
-        assert!((prev.y - last.y).abs() < 1e-6, "发丝条目应并回上一个普通行: {prev:?} {last:?}");
-        assert!(unacc.y == last.y && unacc.x >= last.x + last.w - 1e-6, "不可访问应在这一行末尾: {unacc:?}");
-        assert!(unacc.w.min(unacc.h) >= 30.0, "不可访问被拉成了细条: {unacc:?}");
+        assert!(
+            (prev.y - last.y).abs() < 1e-6,
+            "发丝条目应并回上一个普通行: {prev:?} {last:?}"
+        );
+        assert!(
+            unacc.y == last.y && unacc.x >= last.x + last.w - 1e-6,
+            "不可访问应在这一行末尾: {unacc:?}"
+        );
+        assert!(
+            unacc.w.min(unacc.h) >= 30.0,
+            "不可访问被拉成了细条: {unacc:?}"
+        );
     }
 
     #[test]
@@ -970,15 +1240,27 @@ mod tests {
         // 大家都是正常形状，自己仍排在最后
         let real: [u64; 11] = [1000, 888, 836, 284, 138, 78, 58, 26, 18, 13, 5];
         let alone = squarify(&items(&real, None, None), 0.0, 0.0, 1276.0, 696.0);
-        assert!(rect_of(&alone, 10).h < 2.0, "前提：最小的条目独自成一条细带");
+        assert!(
+            rect_of(&alone, 10).h < 2.0,
+            "前提：最小的条目独自成一条细带"
+        );
         let list = items(&real, None, Some(17));
         let rects = squarify(&list, 0.0, 0.0, 1276.0, 696.0);
         assert_tiles(&rects, 0.0, 0.0, 1276.0, 696.0);
         assert_trailing(&rects, &list);
         let (prev, last, unacc) = (rect_of(&rects, 9), rect_of(&rects, 10), rect_of(&rects, 11));
-        assert!((prev.y - last.y).abs() < 1e-6 && last.h >= 60.0, "细带应连同不可访问并回上一行: {prev:?} {last:?}");
-        assert!(unacc.y == last.y && unacc.x >= last.x + last.w - 1e-6, "不可访问应在这一行末尾: {unacc:?}");
-        assert!(unacc.w.min(unacc.h) >= 30.0, "不可访问被拉成了细条: {unacc:?}");
+        assert!(
+            (prev.y - last.y).abs() < 1e-6 && last.h >= 60.0,
+            "细带应连同不可访问并回上一行: {prev:?} {last:?}"
+        );
+        assert!(
+            unacc.y == last.y && unacc.x >= last.x + last.w - 1e-6,
+            "不可访问应在这一行末尾: {unacc:?}"
+        );
+        assert!(
+            unacc.w.min(unacc.h) >= 30.0,
+            "不可访问被拉成了细条: {unacc:?}"
+        );
     }
 
     #[test]
@@ -991,8 +1273,16 @@ mod tests {
             .collect();
         let total: u64 = real.iter().sum();
         let mut list = items(&real, Some(total / 50), Some(133));
-        list.push(Item { id: 27, size: 133, rank: 2 });
-        list.push(Item { id: 28, size: 133, rank: 2 });
+        list.push(Item {
+            id: 27,
+            size: 133,
+            rank: 2,
+        });
+        list.push(Item {
+            id: 28,
+            size: 133,
+            rank: 2,
+        });
         let rects = squarify(&list, 0.0, 0.0, 1276.0, 696.0);
         assert_tiles(&rects, 0.0, 0.0, 1276.0, 696.0);
         assert_trailing(&rects, &list);
@@ -1000,11 +1290,17 @@ mod tests {
         let mut xs = Vec::new();
         for id in [26u32, 27, 28] {
             let r = rect_of(&rects, id);
-            assert!((r.y - free.y).abs() < 1e-6, "不可访问应与可用空间同行: {r:?}");
+            assert!(
+                (r.y - free.y).abs() < 1e-6,
+                "不可访问应与可用空间同行: {r:?}"
+            );
             assert!(r.w.min(r.h) >= 30.0, "不可访问被拉成了细条: {r:?}");
             xs.push(r.x);
         }
-        assert!(xs[0] >= free.x + free.w - 1e-6 && xs[0] < xs[1] && xs[1] < xs[2], "末尾顺序应为 可用空间 → 不可访问");
+        assert!(
+            xs[0] >= free.x + free.w - 1e-6 && xs[0] < xs[1] && xs[1] < xs[2],
+            "末尾顺序应为 可用空间 → 不可访问"
+        );
     }
 
     #[test]
@@ -1017,7 +1313,10 @@ mod tests {
             assert_tiles(&rects, 0.0, 0.0, w, h);
             assert_trailing(&rects, &list);
             let unacc = rect_of(&rects, n);
-            assert!(unacc.w.min(unacc.h) >= 30.0, "不可访问被拉成了细条: {unacc:?}");
+            assert!(
+                unacc.w.min(unacc.h) >= 30.0,
+                "不可访问被拉成了细条: {unacc:?}"
+            );
         }
     }
 
@@ -1064,16 +1363,28 @@ mod tests {
         for (w, h) in [(1056.0, 666.0), (666.0, 1056.0)] {
             let rects = layout(&arena, 0, w, h, 2, 10_000, true, true);
             let inner = (w - PAD_SIDE * 2.0) * (h - PAD_TOP - PAD_SIDE);
-            let unacc = rects.iter().find(|r| r.kind == Kind::Unaccessible).expect("不可访问应显示");
+            let unacc = rects
+                .iter()
+                .find(|r| r.kind == Kind::Unaccessible)
+                .expect("不可访问应显示");
             // 0.5% 的方块夹在 99% 的可用空间里，形状不可避免偏细；关键是面积仍达到
             // 最小可见面积、短边不是亚像素级，而不是被挤得完全看不见
-            assert!(unacc.w.min(unacc.h) >= 4.0, "不可访问被拉成了细条: {unacc:?}");
-            assert!(unacc.w * unacc.h >= 0.8 * inner / 200.0, "不可访问面积低于最小可见面积: {unacc:?}");
+            assert!(
+                unacc.w.min(unacc.h) >= 4.0,
+                "不可访问被拉成了细条: {unacc:?}"
+            );
+            assert!(
+                unacc.w * unacc.h >= 0.8 * inner / 200.0,
+                "不可访问面积低于最小可见面积: {unacc:?}"
+            );
             let last_real = rects
                 .iter()
                 .rposition(|r| r.kind != Kind::Free && r.kind != Kind::Unaccessible)
                 .unwrap();
-            let pos = rects.iter().position(|r| r.kind == Kind::Unaccessible).unwrap();
+            let pos = rects
+                .iter()
+                .position(|r| r.kind == Kind::Unaccessible)
+                .unwrap();
             assert!(pos > last_real, "不可访问应排在所有普通条目之后");
         }
     }
@@ -1184,7 +1495,7 @@ mod tests {
             kind: Kind::Dir,
             size: 0,
             children: Vec::new(),
-                pending: false,
+            pending: false,
         });
         for i in 0..40u32 {
             let top = arena.len() as u32;
@@ -1205,7 +1516,7 @@ mod tests {
                     kind: Kind::Dir,
                     size: 0,
                     children: Vec::with_capacity(1000),
-                pending: false,
+                    pending: false,
                 });
                 arena[top as usize].children.push(sub);
                 for k in 0..1000u32 {
@@ -1217,7 +1528,7 @@ mod tests {
                         kind: Kind::File,
                         size,
                         children: Vec::new(),
-                pending: false,
+                        pending: false,
                     });
                     arena[sub as usize].children.push(f);
                 }
@@ -1244,6 +1555,10 @@ mod tests {
         );
         assert!(rects.len() <= 2000, "矩形数超上限: {}", rects.len());
         assert!(layout_ms < 50.0, "实时帧布局耗时过长: {layout_ms}ms");
-        assert!(json.len() < 400_000, "单帧 JSON 超预算: {} bytes", json.len());
+        assert!(
+            json.len() < 400_000,
+            "单帧 JSON 超预算: {} bytes",
+            json.len()
+        );
     }
 }

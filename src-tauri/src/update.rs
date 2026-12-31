@@ -95,7 +95,10 @@ fn version_newer(candidate: &str, current: &str) -> bool {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// 按顺序拉取版本清单，返回第一个成功的（附带来源地址）。
@@ -127,7 +130,11 @@ pub async fn check_update(use_proxy: bool) -> Result<Option<UpdateInfo>, String>
         .assets
         .iter()
         .find(|a| a.name.to_lowercase().ends_with("setup.exe"))
-        .or_else(|| m.assets.iter().find(|a| a.name.to_lowercase().ends_with(".msi")))
+        .or_else(|| {
+            m.assets
+                .iter()
+                .find(|a| a.name.to_lowercase().ends_with(".msi"))
+        })
         .or_else(|| m.assets.first())
         .ok_or("版本清单里没有安装包")?
         .clone();
@@ -162,7 +169,9 @@ pub async fn download_update(
                 Ok(bytes) => {
                     let actual = sha256_hex(&bytes);
                     if actual != sha256.to_lowercase() {
-                        errors.push(format!("{candidate}：校验失败（期望 {sha256}，实际 {actual}）"));
+                        errors.push(format!(
+                            "{candidate}：校验失败（期望 {sha256}，实际 {actual}）"
+                        ));
                         continue;
                     }
                     std::fs::write(&path, &bytes).map_err(|e| format!("写入安装包失败：{e}"))?;

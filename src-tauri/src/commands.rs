@@ -13,7 +13,7 @@ use tauri::{AppHandle, State};
 use crate::layout;
 use crate::mcp;
 use crate::scan;
-use crate::state::{AppState, Kind, Tree, SessionScanState};
+use crate::state::{AppState, Kind, SessionScanState, Tree};
 
 /// 单次布局最多返回的矩形数量，保护前端渲染。
 const MAX_RECTS: usize = 10000;
@@ -75,10 +75,7 @@ pub async fn start_scan(
 }
 
 #[tauri::command]
-pub async fn cancel_scan(
-    session: String,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+pub async fn cancel_scan(session: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st_of(&state, &session);
     st.cancel.store(true, Ordering::SeqCst);
     // 等待扫描线程退出（取消通常即时；上限 3 秒），
@@ -212,7 +209,11 @@ pub async fn layout_tree(
 }
 
 #[tauri::command]
-pub async fn node_path(session: String, state: State<'_, Arc<AppState>>, id: u32) -> Result<String, String> {
+pub async fn node_path(
+    session: String,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<String, String> {
     let st = st_of(&state, &session);
     let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
@@ -222,7 +223,11 @@ pub async fn node_path(session: String, state: State<'_, Arc<AppState>>, id: u32
 }
 
 #[tauri::command]
-pub async fn reveal_node(session: String, state: State<'_, Arc<AppState>>, id: u32) -> Result<(), String> {
+pub async fn reveal_node(
+    session: String,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<(), String> {
     let st = st_of(&state, &session);
     let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
@@ -272,7 +277,10 @@ fn mcp_server_path() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(PathBuf::from))
+    {
         let sibling = dir.join("disk-sniffer-mcp.exe");
         if sibling.is_file() {
             return Some(sibling);
@@ -281,7 +289,10 @@ fn mcp_server_path() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     for base in [cwd.clone(), cwd.join("src-tauri")] {
         for profile in ["debug", "release"] {
-            let p = base.join("target").join(profile).join("disk-sniffer-mcp.exe");
+            let p = base
+                .join("target")
+                .join(profile)
+                .join("disk-sniffer-mcp.exe");
             if p.is_file() {
                 return Some(p);
             }
@@ -343,17 +354,26 @@ fn dsh_panel() -> Option<DshPanel> {
                     .iter()
                     .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")))
                 {
-                    return Some(DshPanel { path: p.clone(), on_path: true });
+                    return Some(DshPanel {
+                        path: p.clone(),
+                        on_path: true,
+                    });
                 }
                 if let Some(p) = lines.into_iter().next() {
-                    return Some(DshPanel { path: p, on_path: true });
+                    return Some(DshPanel {
+                        path: p,
+                        on_path: true,
+                    });
                 }
             }
         }
         if let Some(appdata) = std::env::var_os("APPDATA") {
             let p = PathBuf::from(appdata).join("npm").join("dsh-panel.cmd");
             if p.is_file() {
-                return Some(DshPanel { path: p, on_path: false });
+                return Some(DshPanel {
+                    path: p,
+                    on_path: false,
+                });
             }
         }
         None
@@ -368,7 +388,10 @@ fn dsh_panel() -> Option<DshPanel> {
         if s.is_empty() {
             None
         } else {
-            Some(DshPanel { path: PathBuf::from(s), on_path: true })
+            Some(DshPanel {
+                path: PathBuf::from(s),
+                on_path: true,
+            })
         }
     }
 }
@@ -495,7 +518,11 @@ pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> 
         text.push_str(&err);
     }
     if output.status.success() {
-        let mcp_msg = if text.is_empty() { "已写入 DSH 配置".to_string() } else { text };
+        let mcp_msg = if text.is_empty() {
+            "已写入 DSH 配置".to_string()
+        } else {
+            text
+        };
         // MCP 与 Skill 一起装：Skill 失败不掩盖 MCP 的成功，逐条报告
         let skill_msg = install_skill_to_dsh()
             .map(|p| format!("Skill 已安装：{p}"))
@@ -523,7 +550,8 @@ fn install_skill_to_dsh() -> Result<String, String> {
     let dir = home.join("skills").join("disk-sniffer");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 {} 失败：{e}", dir.display()))?;
     let path = dir.join("SKILL.md");
-    std::fs::write(&path, DISK_SNIFFER_SKILL).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    std::fs::write(&path, DISK_SNIFFER_SKILL)
+        .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -564,7 +592,7 @@ pub async fn largest_files(
         .filter(|(_, n)| n.kind == Kind::File)
         .map(|(i, n)| (i as u32, n.size))
         .collect();
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|a| std::cmp::Reverse(a.1));
     files.truncate(limit);
     Ok(files
         .into_iter()
@@ -597,7 +625,10 @@ pub async fn node_ancestors(
     let mut cur = Some(id);
     while let Some(c) = cur {
         let n = &tree.arena[c as usize];
-        chain.push(NavEntry { id: c, name: n.name.clone() });
+        chain.push(NavEntry {
+            id: c,
+            name: n.name.clone(),
+        });
         cur = n.parent;
     }
     chain.reverse();
@@ -651,7 +682,9 @@ fn open_in_explorer(path: &str, is_dir: bool) {
         let _ = if is_dir {
             std::process::Command::new("open").arg(path).spawn()
         } else {
-            std::process::Command::new("open").args(["-R", path]).spawn()
+            std::process::Command::new("open")
+                .args(["-R", path])
+                .spawn()
         };
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -736,7 +769,9 @@ mod tests {
         let installed = std::fs::read_to_string(&path).unwrap();
         assert_eq!(installed, DISK_SNIFFER_SKILL);
         // Windows 检出可能是 CRLF：断言前统一行尾
-        assert!(installed.replace("\r\n", "\n").starts_with("---\nname: disk-sniffer"));
+        assert!(installed
+            .replace("\r\n", "\n")
+            .starts_with("---\nname: disk-sniffer"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

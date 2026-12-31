@@ -152,7 +152,10 @@ impl DiskSnifferMcp {
             .map_err(tool_err)
     }
 
-    #[tool(name = "get_scan_status", description = "查询某个扫描会话的进度与状态。")]
+    #[tool(
+        name = "get_scan_status",
+        description = "查询某个扫描会话的进度与状态。"
+    )]
     fn get_scan_status(
         &self,
         Parameters(p): Parameters<SessionParams>,
@@ -160,12 +163,21 @@ impl DiskSnifferMcp {
         self.api.status(&p.session_id).map(Json).map_err(tool_err)
     }
 
-    #[tool(name = "get_summary", description = "扫描完成后的汇总：总大小、文件/目录数、可用空间、最大的根下条目。")]
-    fn get_summary(&self, Parameters(p): Parameters<SessionParams>) -> Result<Json<Summary>, String> {
+    #[tool(
+        name = "get_summary",
+        description = "扫描完成后的汇总：总大小、文件/目录数、可用空间、最大的根下条目。"
+    )]
+    fn get_summary(
+        &self,
+        Parameters(p): Parameters<SessionParams>,
+    ) -> Result<Json<Summary>, String> {
         self.api.summary(&p.session_id).map(Json).map_err(tool_err)
     }
 
-    #[tool(name = "list_entries", description = "列出某个目录下的条目（可排序、分页）。")]
+    #[tool(
+        name = "list_entries",
+        description = "列出某个目录下的条目（可排序、分页）。"
+    )]
     fn list_entries(
         &self,
         Parameters(p): Parameters<ListEntriesParams>,
@@ -203,7 +215,10 @@ impl DiskSnifferMcp {
             .map_err(tool_err)
     }
 
-    #[tool(name = "get_largest_files", description = "整棵树里最大的文件（默认 100，上限 1000）。")]
+    #[tool(
+        name = "get_largest_files",
+        description = "整棵树里最大的文件（默认 100，上限 1000）。"
+    )]
     fn get_largest_files(
         &self,
         Parameters(p): Parameters<LargestFilesParams>,
@@ -219,7 +234,10 @@ impl DiskSnifferMcp {
 impl ServerHandler for DiskSnifferMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("disk-sniffer", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new(
+                "disk-sniffer",
+                env!("CARGO_PKG_VERSION"),
+            ))
             .with_instructions(
                 "只读磁盘空间分析。先 scan_directory 扫描目录，再用 get_summary / list_entries / \
                  find_files / get_largest_files 查询结果；不会修改或删除任何文件。",

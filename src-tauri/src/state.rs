@@ -61,16 +61,45 @@ pub fn aggregate_sizes(arena: &mut [Node]) {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 
     #[test]
     fn aggregate_sizes_sums_children_into_parents() {
         let mut arena = vec![
-            Node { name: "root".into(), parent: None, kind: Kind::Dir, size: 0, children: vec![1, 2], pending: false },
-            Node { name: "dir".into(), parent: Some(0), kind: Kind::Dir, size: 0, children: vec![3], pending: false },
-            Node { name: "f1".into(), parent: Some(0), kind: Kind::File, size: 100, children: vec![], pending: false },
-            Node { name: "f2".into(), parent: Some(1), kind: Kind::File, size: 50, children: vec![], pending: false },
+            Node {
+                name: "root".into(),
+                parent: None,
+                kind: Kind::Dir,
+                size: 0,
+                children: vec![1, 2],
+                pending: false,
+            },
+            Node {
+                name: "dir".into(),
+                parent: Some(0),
+                kind: Kind::Dir,
+                size: 0,
+                children: vec![3],
+                pending: false,
+            },
+            Node {
+                name: "f1".into(),
+                parent: Some(0),
+                kind: Kind::File,
+                size: 100,
+                children: vec![],
+                pending: false,
+            },
+            Node {
+                name: "f2".into(),
+                parent: Some(1),
+                kind: Kind::File,
+                size: 50,
+                children: vec![],
+                pending: false,
+            },
         ];
         aggregate_sizes(&mut arena);
         assert_eq!(arena[1].size, 50);

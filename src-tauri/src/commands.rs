@@ -133,6 +133,15 @@ pub async fn set_show_flags(
     Ok(())
 }
 
+/// 校验预览根节点 id 在当前树范围内（越界 id 会让布局取不到节点）。
+fn validate_preview_root(tree: &Tree, root_id: u32) -> Result<(), String> {
+    if (root_id as usize) < tree.arena.len() {
+        Ok(())
+    } else {
+        Err(format!("预览根节点不存在：{root_id}"))
+    }
+}
+
 /// 设置实时预览根节点（扫描中前端导航时调用，帧按该子树布局）。
 /// 同时请求立即补一帧：暂停期间没有周期帧，没有这一步，暂停后进入/返回上一级
 /// 只会改层级链接而画面不动。
@@ -143,6 +152,9 @@ pub async fn set_preview_root(
     root_id: u32,
 ) -> Result<(), String> {
     let st = st_of(&state, &session);
+    if let Some(tree) = st.tree.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        validate_preview_root(tree, root_id)?;
+    }
     *st.preview_root.lock().unwrap_or_else(|e| e.into_inner()) = root_id;
     request_frame(&st);
     Ok(())
@@ -773,5 +785,69 @@ mod tests {
             .replace("\r\n", "\n")
             .starts_with("---\nname: disk-sniffer"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 回归（D8）：set_preview_root 必须校验 root_id 在当前树范围内，越界 id 返回 Err 且不写入。
+    #[test]
+    fn audit_set_preview_root_rejects_out_of_bounds() {
+        use tauri::Manager;
+        let app = tauri::test::mock_app();
+        app.manage(Arc::new(AppState::new()));
+        let st = app
+            .state::<Arc<AppState>>()
+            .inner()
+            .session("audit-session");
+        *st.tree.lock().unwrap() = Some(Tree {
+            arena: Arc::new(vec![crate::state::Node {
+                name: "root".into(),
+                parent: None,
+                kind: Kind::Dir,
+                size: 0,
+                children: Vec::new(),
+                pending: false,
+            }]),
+            root: 0,
+            root_path: "C:\\audit".into(),
+        });
+
+        let ok = tauri::async_runtime::block_on(set_preview_root(
+            "audit-session".into(),
+            app.state::<Arc<AppState>>(),
+            0,
+        ));
+        assert!(ok.is_ok(), "合法 root_id 应被接受：{ok:?}");
+        assert_eq!(*st.preview_root.lock().unwrap(), 0);
+
+        let bad = tauri::async_runtime::block_on(set_preview_root(
+            "audit-session".into(),
+            app.state::<Arc<AppState>>(),
+            1,
+        ));
+        assert!(bad.is_err(), "越界 root_id 应返回 Err");
+        assert_eq!(
+            *st.preview_root.lock().unwrap(),
+            0,
+            "越界 root_id 不应写入预览根"
+        );
+    }
+
+    /// validate_preview_root 直接单测：0 合法，len 与 len+1 越界。
+    #[test]
+    fn validate_preview_root_checks_arena_bounds() {
+        let tree = Tree {
+            arena: Arc::new(vec![crate::state::Node {
+                name: "root".into(),
+                parent: None,
+                kind: Kind::Dir,
+                size: 0,
+                children: Vec::new(),
+                pending: false,
+            }]),
+            root: 0,
+            root_path: "C:\\audit".into(),
+        };
+        assert!(validate_preview_root(&tree, 0).is_ok());
+        assert!(validate_preview_root(&tree, 1).is_err());
+        assert!(validate_preview_root(&tree, u32::MAX).is_err());
     }
 }

@@ -193,6 +193,9 @@ fn recurse(
     // 排列顺序：普通条目按大小降序在前；可用空间、不可访问不论大小都固定排在末尾
     kids.sort_by(|a, b| a.rank.cmp(&b.rank).then(b.size.cmp(&a.size)));
     for (cid, r) in squarify(&kids, ix, iy, iw, ih) {
+        if out.len() >= max_rects {
+            break;
+        }
         recurse(
             arena,
             cid,
@@ -767,6 +770,22 @@ mod tests {
         assert!(free.w * free.h > 100.0);
         assert!(unacc.w * unacc.h > 100.0, "不可访问应获得最小可见面积");
         let _ = &mut arena;
+    }
+
+    /// 回归（D5）：max_rects 是硬上限——兄弟很多时不能超出（原实现只在入口检查一次）。
+    #[test]
+    fn audit_layout_respects_max_rects_hard_cap() {
+        let mut arena = vec![dir("root", None, (1..=3000u32).collect())];
+        for i in 0..3000u32 {
+            arena.push(file(&format!("f{i}"), 0, 10));
+        }
+        arena[0].size = 30_000;
+        let rects = layout(&arena, 0, 1280.0, 720.0, 3, 2000, false, false);
+        assert!(
+            rects.len() <= 2000,
+            "矩形数超过 max_rects 硬上限：{}",
+            rects.len()
+        );
     }
 
     #[test]

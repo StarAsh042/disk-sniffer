@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -81,6 +81,8 @@ pub struct ScanStatus {
     pub files: u64,
     pub dirs: u64,
     pub bytes: u64,
+    pub errors: u64,
+    pub skipped: u64,
     pub current: String,
     pub total_size: u64,
     pub duration_ms: u64,
@@ -96,6 +98,8 @@ impl ScanStatus {
             files: 0,
             dirs: 0,
             bytes: 0,
+            errors: 0,
+            skipped: 0,
             current: String::new(),
             total_size: 0,
             duration_ms: 0,
@@ -175,6 +179,9 @@ impl ScanSink for StatusSink {
             };
             s.files = summary.files;
             s.dirs = summary.dirs;
+            s.bytes = summary.total_size;
+            s.errors = summary.errors;
+            s.skipped = summary.skipped;
             s.total_size = summary.total_size;
             s.duration_ms = summary.duration_ms;
             s.current = String::new();
@@ -296,8 +303,8 @@ impl QueryApi {
             total_size: root.size,
             files: status.files,
             dirs: status.dirs,
-            errors: 0,
-            skipped: 0,
+            errors: status.errors,
+            skipped: status.skipped,
             free_bytes,
             top_entries: top,
         })
@@ -449,7 +456,11 @@ impl QueryApi {
         let oldest = scans
             .iter()
             .filter(|(_, s)| s.state != ScanPhase::Scanning)
-            .min_by_key(|(id, _)| id.parse::<u64>().unwrap_or(u64::MAX))
+            .min_by_key(|(id, _)| {
+                id.strip_prefix("mcp-")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(u64::MAX)
+            })
             .map(|(id, _)| id.clone());
         if let Some(id) = oldest {
             scans.remove(&id);
@@ -468,6 +479,14 @@ fn clamp_limit(limit: Option<usize>) -> usize {
 
 /// `path` 是否位于 `root` 之下（Windows 路径大小写不敏感）。
 fn path_under(path: &Path, root: &Path) -> bool {
+    // 任何一段是 ".." 都视为越界（词法比较前必须拒绝，否则 root/../outside 会通过）
+    if path
+        .components()
+        .chain(root.components())
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
     let p: Vec<_> = path.components().collect();
     let r: Vec<_> = root.components().collect();
     p.len() >= r.len()
@@ -758,5 +777,92 @@ mod tests {
         assert!(!wildcard_match("a?c", "abbc"));
         assert!(wildcard_match("report-*.xlsx", "report-2026.xlsx"));
         assert!(!wildcard_match("report-*.xlsx", "report-2026.csv"));
+    }
+
+    /// 回归（D9）：allowed_roots 校验必须拒绝 '..' 穿越（不能只比较前 N 个分量）。
+    #[test]
+    fn audit_allowed_roots_reject_parent_dir_traversal() {
+        let base = std::env::temp_dir().join("disk-sniffer-audit-d9");
+        let _ = std::fs::remove_dir_all(&base);
+        let allowed = base.join("allowed");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"x").unwrap();
+
+        let api = QueryApi::with_allowed_roots(vec![allowed.clone()]);
+        let escape = allowed.join("..").join("outside");
+        let err = api
+            .scan_directory(&escape.to_string_lossy(), Some(1000))
+            .expect_err("含 .. 的越界路径必须被拒绝");
+        assert!(matches!(err, McpError::Forbidden(_)), "{err:?}");
+        // 合法路径仍可用
+        assert!(api
+            .scan_directory(&allowed.to_string_lossy(), Some(1000))
+            .is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 回归（D10）：会话淘汰必须按编号淘汰最旧会话（原来把 "mcp-N" 当 u64 解析失败）。
+    #[test]
+    fn audit_evict_old_sessions_keeps_newest() {
+        let root = fixture("disk-sniffer-mcp-evict");
+        let api = QueryApi::new();
+        let rooted = root.to_string_lossy().into_owned();
+        for _ in 0..12 {
+            let s = api
+                .scan_directory(&rooted, Some(30_000))
+                .expect("扫描应成功");
+            assert_eq!(s.state, ScanPhase::Done);
+        }
+        // 容量 8：淘汰 mcp-0..mcp-3，保留 mcp-4..mcp-11
+        for i in 0..4u64 {
+            assert!(
+                matches!(api.status(&format!("mcp-{i}")), Err(McpError::NotFound(_))),
+                "最旧会话 mcp-{i} 应被淘汰"
+            );
+        }
+        for i in 4..12u64 {
+            assert!(
+                api.status(&format!("mcp-{i}")).is_ok(),
+                "较新会话 mcp-{i} 应保留"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 回归（D11）：完成时 StatusSink 要写入 bytes=total_size 与 errors/skipped，summary 应透传。
+    #[test]
+    fn audit_on_complete_persists_bytes_and_summary_counts() {
+        let root = fixture("disk-sniffer-mcp-status");
+        let api = QueryApi::new();
+        let s = api
+            .scan_directory(&root.to_string_lossy(), Some(30_000))
+            .unwrap();
+        assert_eq!(s.state, ScanPhase::Done);
+
+        let sink = StatusSink {
+            scans: api.scans.clone(),
+            session_id: s.session_id.clone(),
+        };
+        sink.on_complete(&ScanSummary {
+            session_id: s.session_id.clone(),
+            root_id: 0,
+            root_path: root.to_string_lossy().into_owned(),
+            total_size: 4321,
+            files: 4,
+            dirs: 2,
+            errors: 5,
+            skipped: 7,
+            duration_ms: 1,
+            cancelled: false,
+        });
+
+        let status = api.status(&s.session_id).unwrap();
+        assert_eq!(status.bytes, 4321, "on_complete 应把 total_size 写入 bytes");
+        let sum = api.summary(&s.session_id).unwrap();
+        assert_eq!(sum.errors, 5, "summary 应返回扫描摘要中的 errors");
+        assert_eq!(sum.skipped, 7, "summary 应返回扫描摘要中的 skipped");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

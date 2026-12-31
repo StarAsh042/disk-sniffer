@@ -545,6 +545,12 @@ pub use volume::scan_volume;
 mod tests {
     use super::*;
 
+    use std::path::Path;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use crate::scan::{run_scan_with_sink, ScanFramePayload, ScanSink};
+    use crate::state::{ScanEngine, ScanProgress, ScanSummary, SessionScanState};
+
     fn push_attr(buf: &mut Vec<u8>, typ: u32, body: &[u8], non_res: u8) {
         assert_eq!(buf.len() % 8, 0);
         let mut data = body.to_vec();
@@ -805,6 +811,257 @@ mod tests {
             "C:",
         );
         assert_eq!(prune_excluded(t3.arena, "C:\\", &[]).len(), 1);
+    }
+
+    /// 构造 FILE_NAME 属性的值体：parent(8) + 时间戳(32) + alloc(8) + real size(8)
+    /// + flags/reparse(8) + name_len(1) + namespace(1) + UTF-16 名称。
+    fn fn_body(parent: u64, name: &str, ns: u8, size: u64) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&parent.to_le_bytes());
+        v.extend_from_slice(&[0u8; 32]);
+        v.extend_from_slice(&[0u8; 8]);
+        v.extend_from_slice(&size.to_le_bytes());
+        v.extend_from_slice(&[0u8; 8]);
+        let units: Vec<u16> = name.encode_utf16().collect();
+        v.push(units.len() as u8);
+        v.push(ns);
+        for u in &units {
+            v.extend_from_slice(&u.to_le_bytes());
+        }
+        v
+    }
+
+    /// 按 (类型, 属性体, 非驻留标志) 列表拼一条 1024 字节、带 fixup 的 FILE 记录。
+    fn record_with(attrs: &[(u32, Vec<u8>, u8)]) -> Vec<u8> {
+        let mut rec = vec![0u8; 1024];
+        let mut body: Vec<u8> = Vec::new();
+        for (typ, data, non_res) in attrs {
+            push_attr(&mut body, *typ, data, *non_res);
+        }
+        body.extend_from_slice(&ATTR_END.to_le_bytes());
+        body.extend_from_slice(&[0u8; 4]);
+        let used = 56 + body.len();
+        assert!(used <= 1024, "记录超长");
+        rec[56..used].copy_from_slice(&body);
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // usa_offset
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes()); // usa_count
+        rec[16..18].copy_from_slice(&1u16.to_le_bytes()); // sequence
+        rec[20..22].copy_from_slice(&56u16.to_le_bytes()); // first attr
+        rec[22..24].copy_from_slice(&1u16.to_le_bytes()); // in-use
+        rec[24..28].copy_from_slice(&(used as u32).to_le_bytes());
+        rec[28..32].copy_from_slice(&1024u32.to_le_bytes());
+        rec[48] = 0xAA;
+        rec[49] = 0xAA;
+        rec[50] = 0x11;
+        rec[51] = 0x22;
+        rec[52] = 0x33;
+        rec[53] = 0x44;
+        rec[510] = 0xAA;
+        rec[511] = 0xAA;
+        rec[1022] = 0xAA;
+        rec[1023] = 0xAA;
+        rec
+    }
+
+    /// 1024 字节记录：首属性占 56..1008（len=952），尾属性只有 16 字节头（1008..1024）。
+    fn short_attr_record(typ: u32) -> Vec<u8> {
+        let mut rec = vec![0u8; 1024];
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // usa_offset
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes()); // usa_count
+        rec[16..18].copy_from_slice(&1u16.to_le_bytes()); // sequence
+        rec[20..22].copy_from_slice(&56u16.to_le_bytes()); // first attr
+        rec[22..24].copy_from_slice(&1u16.to_le_bytes()); // in-use
+        rec[24..28].copy_from_slice(&1024u32.to_le_bytes()); // used
+        rec[28..32].copy_from_slice(&1024u32.to_le_bytes()); // alloc
+        // attr1 @56：驻留 ATTR_DATA，len=952，value_len/value_off 均为 0
+        rec[56..60].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        rec[60..64].copy_from_slice(&952u32.to_le_bytes());
+        // attr2 @1008：len=16 的短属性，只有 16 字节头、没有属性体
+        rec[1008..1012].copy_from_slice(&typ.to_le_bytes());
+        rec[1012..1016].copy_from_slice(&16u32.to_le_bytes());
+        rec[1016] = if typ == ATTR_DATA { 1 } else { 0 }; // non_res
+        rec[1017] = 0; // name_len
+        rec[48] = 0xAA;
+        rec[49] = 0xAA;
+        rec[50] = 0x11;
+        rec[51] = 0x22;
+        rec[52] = 0x33;
+        rec[53] = 0x44;
+        rec[510] = 0xAA;
+        rec[511] = 0xAA;
+        rec[1022] = 0xAA;
+        rec[1023] = 0xAA;
+        rec
+    }
+
+    /// 回归（D1）：属性长度恰好 16 字节时，FILE_NAME / 非驻留 DATA 不能越界读属性体。
+    #[test]
+    fn audit_parse_record_short_attribute_does_not_panic() {
+        for typ in [ATTR_DATA, ATTR_FILE_NAME] {
+            let rec = short_attr_record(typ);
+            let r = std::panic::catch_unwind(|| parse_record(0, &rec));
+            assert!(r.is_ok(), "短属性 type=0x{typ:x} 导致 parse_record panic");
+            assert!(r.unwrap().is_none(), "畸形短属性记录应被忽略");
+        }
+    }
+
+    /// 回归（D2）：退化 usa_count 不能触发 usize 下溢 panic。
+    #[test]
+    fn audit_apply_fixup_degenerate_usa_count_does_not_panic() {
+        // 8 字节缓冲 + usa_cnt=8：若绕过前置边界检查，sector=1 时 i*sector-2 会下溢
+        let mut buf = vec![0u8; 8];
+        buf[0..4].copy_from_slice(b"FILE");
+        buf[6..8].copy_from_slice(&8u16.to_le_bytes());
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply_fixup(&mut buf)));
+        assert!(r.is_ok(), "apply_fixup 不应 panic");
+        assert!(r.unwrap().is_none(), "非法 usa_count 应返回 None");
+        // 经 parse_record 的路径同样不应 panic
+        let r2 = std::panic::catch_unwind(|| parse_record(0, &buf));
+        assert!(r2.is_ok(), "parse_record 不应 panic");
+    }
+
+    /// 回归（D3）：稀疏段（off_size=0）不占 LCN，但要推进 VCN 且不能中止后续段。
+    #[test]
+    fn audit_parse_runs_handles_sparse_runs() {
+        // 0x11 len=1 off=+5；0x01 len=2（稀疏）；0x11 len=3 off=+1
+        let data = [0x11, 0x01, 0x05, 0x01, 0x02, 0x11, 0x03, 0x01];
+        assert_eq!(parse_runs(&data), vec![(0, 5, 1), (3, 6, 3)]);
+    }
+
+    /// 回归（D4）：parent 必须与选中的 best_name 来自同一条 FILE_NAME 属性。
+    #[test]
+    fn audit_file_name_parent_matches_best_name() {
+        let rec = record_with(&[
+            (ATTR_FILE_NAME, fn_body(100, "LongName", 1, 0), 0),
+            (ATTR_FILE_NAME, fn_body(200, "LONGNA~1", 2, 0), 0),
+        ]);
+        let e = parse_record(42, &rec).expect("应解析出条目");
+        assert_eq!(e.name, "LongName");
+        assert_eq!(
+            e.parent, 100,
+            "parent 应来自被选中的 LongName 属性（而非后面的 DOS 短名）"
+        );
+    }
+
+    struct CollectSink {
+        summary: StdMutex<Option<ScanSummary>>,
+    }
+
+    impl ScanSink for CollectSink {
+        fn wants_frames(&self) -> bool {
+            false
+        }
+        fn on_frame(&self, _frame: &ScanFramePayload) {}
+        fn on_progress(&self, _progress: &ScanProgress) {}
+        fn on_complete(&self, summary: &ScanSummary) {
+            *self.summary.lock().unwrap() = Some(summary.clone());
+        }
+        fn on_error(&self, message: &str) {
+            panic!("扫描失败：{message}");
+        }
+    }
+
+    /// 以 Walk 引擎同步扫描（不依赖 Tauri 事件）。
+    fn walk_fixture(root: &Path, excludes: &[String]) -> (ScanSummary, Arc<Vec<Node>>) {
+        let st = Arc::new(SessionScanState::new());
+        *st.engine.lock().unwrap() = ScanEngine::Walk;
+        *st.excludes.lock().unwrap() = excludes.to_vec();
+        let sink = Arc::new(CollectSink { summary: StdMutex::new(None) });
+        let dyn_sink: Arc<dyn ScanSink> = sink.clone();
+        run_scan_with_sink(
+            "audit".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+            dyn_sink,
+        );
+        let summary = sink.summary.lock().unwrap().clone().expect("应收到完成事件");
+        let tree = st.tree.lock().unwrap().clone().expect("应发布树");
+        (summary, tree.arena.clone())
+    }
+
+    /// 除根节点外的相对路径集合（'/' 连接），用于比较两引擎条目是否一致。
+    fn relative_paths(arena: &[Node]) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in arena.iter().filter(|n| n.parent.is_some()) {
+            let mut parts = vec![n.name.clone()];
+            let mut cur = n.parent;
+            while let Some(p) = cur {
+                let pn = &arena[p as usize];
+                if pn.parent.is_none() {
+                    break;
+                }
+                parts.push(pn.name.clone());
+                cur = pn.parent;
+            }
+            parts.reverse();
+            out.push(parts.join("/"));
+        }
+        out.sort();
+        out
+    }
+
+    fn parity_entries() -> Vec<MftEntry> {
+        vec![
+            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
+            MftEntry { record: 100, parent: 5, name: "skip".into(), is_dir: true, size: 0 },
+            MftEntry { record: 101, parent: 100, name: "c.bin".into(), is_dir: false, size: 5 },
+            MftEntry { record: 102, parent: 5, name: "keepdir".into(), is_dir: true, size: 0 },
+            MftEntry { record: 103, parent: 102, name: "d.bin".into(), is_dir: false, size: 7 },
+            MftEntry { record: 104, parent: 5, name: "node_modules".into(), is_dir: true, size: 0 },
+            MftEntry { record: 105, parent: 104, name: "e.js".into(), is_dir: false, size: 3 },
+            MftEntry { record: 106, parent: 5, name: "a.bin".into(), is_dir: false, size: 10 },
+        ]
+    }
+
+    /// 回归（D12）：Walk 与 MFT 的排除语义必须一致——只匹配扫描根之下，
+    /// 扫描根与祖先目录名不参与匹配；名称规则与路径前缀规则结果一致。
+    #[test]
+    fn audit_exclusion_parity_between_walk_and_mft() {
+        let base = std::env::temp_dir().join("disk-sniffer-audit-d12");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("unique-parent").join("proj");
+        std::fs::create_dir_all(root.join("skip")).unwrap();
+        std::fs::create_dir_all(root.join("keepdir")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("a.bin"), vec![0u8; 10]).unwrap();
+        std::fs::write(root.join("skip").join("c.bin"), vec![0u8; 5]).unwrap();
+        std::fs::write(root.join("keepdir").join("d.bin"), vec![0u8; 7]).unwrap();
+        std::fs::write(root.join("node_modules").join("e.js"), vec![0u8; 3]).unwrap();
+
+        let root_display = root.to_string_lossy().into_owned();
+        let rule_sets: Vec<Vec<String>> = vec![
+            vec!["skip".into()],
+            vec!["node_modules".into()],
+            vec!["keepdir".into()],
+            vec!["unique-parent".into()],
+            vec!["proj".into()],
+            vec![format!("{root_display}\\keepdir")],
+            vec!["skip".into(), format!("{root_display}\\keepdir")],
+        ];
+        for excludes in &rule_sets {
+            let (summary, walk_arena) = walk_fixture(&root, excludes);
+            let mft_arena = prune_excluded(
+                build_arena(parity_entries(), "proj").arena,
+                &root_display,
+                excludes,
+            );
+            assert_eq!(
+                relative_paths(&walk_arena),
+                relative_paths(&mft_arena),
+                "排除规则 {excludes:?} 下两引擎条目不一致"
+            );
+            let mft_files = mft_arena.iter().filter(|n| n.kind == Kind::File).count() as u64;
+            let mft_dirs = mft_arena.iter().filter(|n| n.kind == Kind::Dir).count() as u64;
+            assert_eq!(summary.files, mft_files, "排除规则 {excludes:?} 下文件数不一致");
+            assert_eq!(summary.dirs, mft_dirs, "排除规则 {excludes:?} 下目录数不一致");
+            assert_eq!(
+                summary.total_size, mft_arena[0].size,
+                "排除规则 {excludes:?} 下总大小不一致"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// 真机冒烟：直读本机 C: 卷的 $MFT（需要管理员权限）。默认忽略：

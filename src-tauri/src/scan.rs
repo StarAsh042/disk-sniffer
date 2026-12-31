@@ -1097,6 +1097,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root_a);
         let _ = std::fs::remove_dir_all(&root_b);
     }
+
+    struct CollectSink {
+        summary: StdMutex<Option<ScanSummary>>,
+    }
+
+    impl ScanSink for CollectSink {
+        fn wants_frames(&self) -> bool {
+            false
+        }
+        fn on_frame(&self, _frame: &ScanFramePayload) {}
+        fn on_progress(&self, _progress: &ScanProgress) {}
+        fn on_complete(&self, summary: &ScanSummary) {
+            *self.summary.lock().unwrap() = Some(summary.clone());
+        }
+        fn on_error(&self, message: &str) {
+            panic!("扫描失败：{message}");
+        }
+    }
+
+    /// 以 Walk 引擎同步跑一次扫描，返回摘要与树（不依赖 Tauri 事件）。
+    fn walk_collect(root: &Path, excludes: &[String]) -> (ScanSummary, Tree) {
+        let st = Arc::new(SessionScanState::new());
+        *st.engine.lock().unwrap() = crate::state::ScanEngine::Walk;
+        *st.excludes.lock().unwrap() = excludes.to_vec();
+        let sink = Arc::new(CollectSink { summary: StdMutex::new(None) });
+        let dyn_sink: Arc<dyn ScanSink> = sink.clone();
+        run_scan_with_sink(
+            "audit".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+            dyn_sink,
+        );
+        let summary = sink.summary.lock().unwrap().clone().expect("应收到完成事件");
+        let tree = st.tree.lock().unwrap().clone().expect("应发布树");
+        (summary, tree)
+    }
+
+    /// 回归（D6）：排除规则只匹配扫描根之下的条目——扫描根自身与祖先目录名不参与匹配。
+    #[test]
+    fn audit_excludes_do_not_match_scan_root_or_ancestors() {
+        let base = std::env::temp_dir().join("disk-sniffer-audit-d6");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("unique-parent").join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.bin"), vec![0u8; 10]).unwrap();
+
+        for rule in ["unique-parent", "proj"] {
+            let (summary, _tree) = walk_collect(&root, &[rule.to_string()]);
+            assert_eq!(summary.files, 1, "扫描根/祖先名 {rule} 不应排除条目");
+            assert_eq!(summary.total_size, 10);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 回归（D7）：卷/挂载点比较必须大小写不敏感（Windows 盘符大小写任意）。
+    #[cfg(windows)]
+    #[test]
+    fn audit_volume_root_comparison_is_case_insensitive() {
+        let cwd = std::env::current_dir().unwrap();
+        let comp = cwd.components().next().expect("应有盘符前缀");
+        let drive = comp.as_os_str().to_string_lossy().into_owned(); // 如 "D:"
+        let up = format!("{drive}\\");
+        let lo = up.to_lowercase();
+        assert!(is_volume_root(Path::new(&up)), "{up} 应为卷根");
+        assert!(is_volume_root(Path::new(&lo)), "小写 {lo} 也应识别为卷根");
+        assert!(disk_free_for(Path::new(&lo)).is_some(), "小写卷根应能取到可用空间");
+        assert!(disk_used_for(Path::new(&up)).is_some(), "大写卷根应能取到已用空间");
+        if Path::new("C:\\").exists() {
+            assert!(is_volume_root(Path::new("c:\\")), "小写 c:\\ 应为卷根");
+        }
+    }
 }
 
 fn scan_inner(

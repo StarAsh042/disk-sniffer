@@ -774,4 +774,41 @@ mod tests {
             .starts_with("---\nname: disk-sniffer"));
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// 回归（D8）：set_preview_root 必须校验 root_id 在当前树范围内，越界 id 返回 Err 且不写入。
+    #[test]
+    fn audit_set_preview_root_rejects_out_of_bounds() {
+        use tauri::Manager;
+        let app = tauri::test::mock_app();
+        app.manage(Arc::new(AppState::new()));
+        let st = app.state::<Arc<AppState>>().inner().session("audit-session");
+        *st.tree.lock().unwrap() = Some(Tree {
+            arena: Arc::new(vec![crate::state::Node {
+                name: "root".into(),
+                parent: None,
+                kind: Kind::Dir,
+                size: 0,
+                children: Vec::new(),
+                pending: false,
+            }]),
+            root: 0,
+            root_path: "C:\\audit".into(),
+        });
+
+        let ok = tauri::async_runtime::block_on(set_preview_root(
+            "audit-session".into(),
+            app.state::<Arc<AppState>>(),
+            0,
+        ));
+        assert!(ok.is_ok(), "合法 root_id 应被接受：{ok:?}");
+        assert_eq!(*st.preview_root.lock().unwrap(), 0);
+
+        let bad = tauri::async_runtime::block_on(set_preview_root(
+            "audit-session".into(),
+            app.state::<Arc<AppState>>(),
+            1,
+        ));
+        assert!(bad.is_err(), "越界 root_id 应返回 Err");
+        assert_eq!(*st.preview_root.lock().unwrap(), 0, "越界 root_id 不应写入预览根");
+    }
 }

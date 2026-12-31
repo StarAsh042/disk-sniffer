@@ -769,6 +769,18 @@ mod tests {
         let _ = &mut arena;
     }
 
+    /// 回归（D5）：max_rects 是硬上限——兄弟很多时不能超出（原实现只在入口检查一次）。
+    #[test]
+    fn audit_layout_respects_max_rects_hard_cap() {
+        let mut arena = vec![dir("root", None, (1..=3000u32).collect())];
+        for i in 0..3000u32 {
+            arena.push(file(&format!("f{i}"), 0, 10));
+        }
+        arena[0].size = 30_000;
+        let rects = layout(&arena, 0, 1280.0, 720.0, 3, 2000, false, false);
+        assert!(rects.len() <= 2000, "矩形数超过 max_rects 硬上限：{}", rects.len());
+    }
+
     #[test]
     fn partial_scan_tree_layout_is_sound() {
         // 模拟扫描进行中的树：部分子树已有文件（大小已增量聚合），部分仍为空

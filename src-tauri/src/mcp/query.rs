@@ -759,4 +759,79 @@ mod tests {
         assert!(wildcard_match("report-*.xlsx", "report-2026.xlsx"));
         assert!(!wildcard_match("report-*.xlsx", "report-2026.csv"));
     }
+
+    /// 回归（D9）：allowed_roots 校验必须拒绝 '..' 穿越（不能只比较前 N 个分量）。
+    #[test]
+    fn audit_allowed_roots_reject_parent_dir_traversal() {
+        let base = std::env::temp_dir().join("disk-sniffer-audit-d9");
+        let _ = std::fs::remove_dir_all(&base);
+        let allowed = base.join("allowed");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"x").unwrap();
+
+        let api = QueryApi::with_allowed_roots(vec![allowed.clone()]);
+        let escape = allowed.join("..").join("outside");
+        let err = api
+            .scan_directory(&escape.to_string_lossy(), Some(1000))
+            .expect_err("含 .. 的越界路径必须被拒绝");
+        assert!(matches!(err, McpError::Forbidden(_)), "{err:?}");
+        // 合法路径仍可用
+        assert!(api.scan_directory(&allowed.to_string_lossy(), Some(1000)).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 回归（D10）：会话淘汰必须按编号淘汰最旧会话（原来把 "mcp-N" 当 u64 解析失败）。
+    #[test]
+    fn audit_evict_old_sessions_keeps_newest() {
+        let root = fixture("disk-sniffer-mcp-evict");
+        let api = QueryApi::new();
+        let rooted = root.to_string_lossy().into_owned();
+        for _ in 0..12 {
+            let s = api.scan_directory(&rooted, Some(30_000)).expect("扫描应成功");
+            assert_eq!(s.state, ScanPhase::Done);
+        }
+        // 容量 8：淘汰 mcp-0..mcp-3，保留 mcp-4..mcp-11
+        for i in 0..4u64 {
+            assert!(
+                matches!(api.status(&format!("mcp-{i}")), Err(McpError::NotFound(_))),
+                "最旧会话 mcp-{i} 应被淘汰"
+            );
+        }
+        for i in 4..12u64 {
+            assert!(api.status(&format!("mcp-{i}")).is_ok(), "较新会话 mcp-{i} 应保留");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 回归（D11）：完成时 StatusSink 要写入 bytes=total_size 与 errors/skipped，summary 应透传。
+    #[test]
+    fn audit_on_complete_persists_bytes_and_summary_counts() {
+        let root = fixture("disk-sniffer-mcp-status");
+        let api = QueryApi::new();
+        let s = api.scan_directory(&root.to_string_lossy(), Some(30_000)).unwrap();
+        assert_eq!(s.state, ScanPhase::Done);
+
+        let sink = StatusSink { scans: api.scans.clone(), session_id: s.session_id.clone() };
+        sink.on_complete(&ScanSummary {
+            session_id: s.session_id.clone(),
+            root_id: 0,
+            root_path: root.to_string_lossy().into_owned(),
+            total_size: 4321,
+            files: 4,
+            dirs: 2,
+            errors: 5,
+            skipped: 7,
+            duration_ms: 1,
+            cancelled: false,
+        });
+
+        let status = api.status(&s.session_id).unwrap();
+        assert_eq!(status.bytes, 4321, "on_complete 应把 total_size 写入 bytes");
+        let sum = api.summary(&s.session_id).unwrap();
+        assert_eq!(sum.errors, 5, "summary 应返回扫描摘要中的 errors");
+        assert_eq!(sum.skipped, 7, "summary 应返回扫描摘要中的 skipped");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

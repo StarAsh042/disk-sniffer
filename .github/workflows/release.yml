@@ -60,3 +60,28 @@ jobs:
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
+
+      - name: 生成、签名并发布版本清单
+        shell: pwsh
+        env:
+          MANIFEST_SIGNING_KEY: ${{ secrets.MANIFEST_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:MANIFEST_SIGNING_KEY) { throw "缺少 GitHub Secret MANIFEST_SIGNING_KEY（Ed25519 私钥 PEM）" }
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $conf = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($conf.version -ne $version) { throw "tag $tag 与 tauri.conf.json 的 version $($conf.version) 不一致" }
+          $installer = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
+          if (-not $installer) { throw "未找到 NSIS 安装包" }
+          $url = "https://github.com/StarAsh042/disk-sniffer/releases/download/$tag/$($installer.Name)"
+          node scripts/release-meta.mjs manifest --version $version --notes-file CHANGELOG.md --asset-file $installer.FullName --asset-url $url --out latest.json
+          node scripts/release-meta.mjs sign --manifest latest.json --manifest-out latest.json.sig
+          node scripts/release-meta.mjs verify --manifest latest.json --sig latest.json.sig
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.json latest.json.sig
+          git diff --cached --quiet --exit-code || git commit -m "chore: publish signed update manifest $version"
+          git push origin HEAD:main
+          gh release upload $tag latest.json latest.json.sig --clobber

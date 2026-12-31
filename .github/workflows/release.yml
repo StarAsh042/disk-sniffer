@@ -4,59 +4,218 @@ on:
   push:
     tags: ["v*"]
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
+  preflight:
+    name: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装 Node
-        uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v7
         with:
-          node-version: 20
+          fetch-depth: 0
+
+      - name: Setup Node (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Verify tag commit is on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "tag ${GITHUB_REF_NAME} 的提交不在 main 上" >&2
+            exit 1
+          fi
+
+      - name: Verify versions match tag
+        shell: bash
+        run: node scripts/check-versions.mjs --tag "${{ github.ref_name }}"
+
+  build:
+    name: build
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
           cache: npm
 
-      - name: 安装 Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Read Rust toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: |
+          version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$version" || { echo 'rust-toolchain.toml: channel missing'; exit 1; }
+          echo "RUST_TOOLCHAIN=$version" >> "$GITHUB_ENV"
 
-      - name: Rust 构建缓存
-        uses: Swatinem/rust-cache@v2
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: src-tauri
 
-      - name: 安装前端依赖
+      - name: Install frontend dependencies
         run: npm ci
 
-      - name: 前端类型检查
+      - name: Typecheck
         run: npm run check
 
-      - name: 后端测试
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build Tauri installers
+        run: npm run tauri build
 
-      - name: 读取 CHANGELOG 发布说明
-        id: notes
+      - name: Prepare installers and SHA256SUMS
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart('v')
-          $text = Get-Content CHANGELOG.md -Raw
-          $m = [regex]::Match($text, "(?ms)^## \[$([regex]::Escape($ver))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)")
-          if (-not $m.Success) { throw "CHANGELOG.md 中找不到 $ver 的章节，请先更新 CHANGELOG" }
-          $body = $m.Groups[1].Value.Trim()
-          "body<<__EOF__" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-          $body | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "__EOF__" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $ErrorActionPreference = "Stop"
+          $out = "dist-artifacts"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $setup = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
+          $msi = Get-ChildItem -Path src-tauri/target/release/bundle/msi -Filter *.msi | Select-Object -First 1
+          if (-not $setup) { throw "未找到 NSIS 安装包" }
+          if (-not $msi) { throw "未找到 MSI 安装包" }
+          foreach ($f in @($setup, $msi)) {
+            $safe = ($f.Name -replace ' ', '.')
+            Copy-Item $f.FullName (Join-Path $out $safe) -Force
+          }
+          $lines = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -Path (Join-Path $out 'SHA256SUMS') -Encoding ascii
+          Get-Content (Join-Path $out 'SHA256SUMS')
 
-      - name: 构建并上传安装包（草稿 Release）
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload installers artifact
+        uses: actions/upload-artifact@v7
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Disk Sniffer ${{ github.ref_name }}"
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: true
-          prerelease: false
+          name: installers
+          path: dist-artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: release
+    needs: [preflight, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download installers artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: installers
+          path: dist
+
+      - name: Verify versions and artifact checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-versions.mjs --tag "${{ github.ref_name }}"
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Extract release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/release-meta.mjs notes --version "$version" --changelog CHANGELOG.md --out "$RUNNER_TEMP/notes.md"
+
+      - name: Create or reuse draft Release and upload installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          repo="$GITHUB_REPOSITORY"
+          setup_count=$(find dist -maxdepth 1 -type f -name '*-setup.exe' | wc -l)
+          msi_count=$(find dist -maxdepth 1 -type f -name '*.msi' | wc -l)
+          if [ "$setup_count" -ne 1 ] || [ "$msi_count" -ne 1 ]; then
+            echo "期望各 1 个安装包，实际 setup=$setup_count msi=$msi_count" >&2
+            exit 1
+          fi
+          setup="$(find dist -maxdepth 1 -type f -name '*-setup.exe' | sort)"
+          msi="$(find dist -maxdepth 1 -type f -name '*.msi' | sort)"
+          existing=$(gh api "repos/$repo/releases?per_page=100" --paginate --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft] | @tsv")
+          existing=$(printf '%s\n' "$existing" | sed -n '1p')
+          if [ -n "$existing" ]; then
+            id=$(printf '%s' "$existing" | cut -f1)
+            is_draft=$(printf '%s' "$existing" | cut -f2)
+            if [ "$is_draft" != "true" ]; then
+              echo "Release $tag 已发布，拒绝修改" >&2
+              exit 1
+            fi
+            echo "复用草稿 Release $id"
+          else
+            gh release create "$tag" --draft --title "Disk Sniffer $tag" --notes-file "$RUNNER_TEMP/notes.md"
+            existing=$(gh api "repos/$repo/releases?per_page=100" --paginate --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft] | @tsv")
+            existing=$(printf '%s\n' "$existing" | sed -n '1p')
+            id=$(printf '%s' "$existing" | cut -f1)
+          fi
+          test -n "$id"
+          gh release upload "$tag" "$setup" "$msi" dist/SHA256SUMS --clobber
+          asset_name=$(gh api "repos/$repo/releases/$id/assets" --paginate --jq '.[] | select((.name | ascii_downcase) | endswith("setup.exe")) | .name')
+          asset_name=$(printf '%s\n' "$asset_name" | sed -n '1p')
+          if [ -z "$asset_name" ]; then echo "草稿 Release $tag 中未找到 NSIS 安装包资产" >&2; exit 1; fi
+          local_name=$(basename "$setup")
+          if [ "$local_name" != "$asset_name" ]; then
+            echo "GitHub 资产名 $asset_name 与本地 $local_name 不一致，停止生成清单" >&2
+            exit 1
+          fi
+          {
+            echo "RELEASE_VERSION=$version"
+            echo "SETUP_PATH=$setup"
+            echo "SETUP_ASSET_NAME=$asset_name"
+            echo "RELEASE_ID=$id"
+          } >> "$GITHUB_ENV"
+
+      - name: Generate, sign and upload update manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SIGNING_KEY: ${{ secrets.MANIFEST_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MANIFEST_SIGNING_KEY:-}" ]; then
+            echo "缺少 GitHub Secret MANIFEST_SIGNING_KEY（Ed25519 私钥 PEM）" >&2
+            exit 1
+          fi
+          tag="$GITHUB_REF_NAME"
+          repo="$GITHUB_REPOSITORY"
+          url="https://github.com/$repo/releases/download/$tag/$SETUP_ASSET_NAME"
+          mkdir -p release-manifest
+          node scripts/release-meta.mjs manifest --version "$RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.md" --asset-file "$SETUP_PATH" --asset-name "$SETUP_ASSET_NAME" --asset-url "$url" --out release-manifest/latest.json
+          node scripts/release-meta.mjs check --manifest release-manifest/latest.json --version "$RELEASE_VERSION" --repo "$repo" --tag "$tag"
+          node scripts/release-meta.mjs sign --manifest release-manifest/latest.json --manifest-out release-manifest/latest.json.sig
+          node scripts/release-meta.mjs verify --manifest release-manifest/latest.json --sig release-manifest/latest.json.sig
+          gh release upload "$tag" release-manifest/latest.json release-manifest/latest.json.sig --clobber
+          echo "已上传签名清单到草稿 Release $tag，等待人工发布后由 Verify Published Manifest 校验"

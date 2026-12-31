@@ -844,6 +844,7 @@ dependencies = [
  "jwalk",
  "reqwest",
  "rfd",
+ "ring",
  "rmcp",
  "schemars 1.2.3",
  "serde",

@@ -282,7 +282,8 @@ pub struct McpStatusView {
 const DSH_PROFILE: &str = "desktop";
 
 /// 查找 disk-sniffer-mcp 可执行文件：
-/// 环境变量 `DISK_SNIFFER_MCP` → 主程序同目录 → 开发目录（target/debug|release）。
+/// 环境变量 `DISK_SNIFFER_MCP` → 主程序同目录（安装包随附的 externalBin 或 cargo 输出目录）。
+/// 仅在调试构建中回退到当前目录下的 target/{debug,release}，发布版不依赖当前目录。
 fn mcp_server_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("DISK_SNIFFER_MCP").map(PathBuf::from) {
         if p.is_file() {
@@ -298,15 +299,18 @@ fn mcp_server_path() -> Option<PathBuf> {
             return Some(sibling);
         }
     }
-    let cwd = std::env::current_dir().ok()?;
-    for base in [cwd.clone(), cwd.join("src-tauri")] {
-        for profile in ["debug", "release"] {
-            let p = base
-                .join("target")
-                .join(profile)
-                .join("disk-sniffer-mcp.exe");
-            if p.is_file() {
-                return Some(p);
+    #[cfg(debug_assertions)]
+    {
+        let cwd = std::env::current_dir().ok()?;
+        for base in [cwd.clone(), cwd.join("src-tauri")] {
+            for profile in ["debug", "release"] {
+                let p = base
+                    .join("target")
+                    .join(profile)
+                    .join("disk-sniffer-mcp.exe");
+                if p.is_file() {
+                    return Some(p);
+                }
             }
         }
     }
@@ -501,7 +505,7 @@ fn run_dsh_panel(cmd: &str, panel_dir: Option<&Path>) -> Result<std::process::Ou
 #[tauri::command]
 pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> {
     let server = mcp_server_path().ok_or(
-        "找不到 disk-sniffer-mcp.exe，请先构建 MCP 程序（cargo build --bin disk-sniffer-mcp）",
+        "找不到 disk-sniffer-mcp.exe：它应随安装包与主程序放在同一目录（开发环境请先运行 npm run stage:mcp，或设置环境变量 DISK_SNIFFER_MCP）",
     )?;
     let panel = dsh_panel().ok_or(
         "未检测到 dsh-panel：请先启动一次 DSH 桌面端，或把它的 npm 全局 bin 目录加入 PATH",

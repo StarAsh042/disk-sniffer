@@ -58,7 +58,7 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/StarAsh042/disk-sniffer/releases/latest) 下载最新安装包（当前已发布 1.3.0）：
+从 [GitHub Releases](https://github.com/StarAsh042/disk-sniffer/releases/latest) 下载最新安装包（当前已发布 1.4.0）：
 
 - 推荐：NSIS 安装包 `Disk.Sniffer_<版本>_x64-setup.exe`
 - 可选：MSI 安装包 `Disk.Sniffer_<版本>_x64_en-US.msi`
@@ -75,8 +75,8 @@ npm run tauri build
 
 构建产物：
 
-- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.3.0_x64-setup.exe`（安装包，推荐）
-- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.3.0_x64_en-US.msi`
+- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.4.0_x64-setup.exe`（安装包，推荐）
+- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.4.0_x64_en-US.msi`
 - 免安装：`src-tauri\target\release\disk-sniffer.exe`（同目录有 `disk-sniffer-mcp.exe` 时才能使用 MCP 接入）
 
 ### 自动更新与回滚
@@ -139,6 +139,9 @@ MCP 工具（全部只读，不返回文件内容）：
 
 | 项目版本 | 平台 | 状态 |
 |---|---|---|
+| 1.4.0 | Windows 11 x64 | 自动化测试与 CI 构建通过，未做人工 GUI/安装验收 |
+| 1.4.0 | Windows 10 x64 | 未测试 |
+| 1.4.0 | macOS / Linux | 未测试（未构建） |
 | 1.3.0 | Windows 11 x64 | 已测试 |
 | 1.3.0 | Windows 10 x64 | 未测试 |
 | 1.3.0 | macOS / Linux | 未测试（未构建） |

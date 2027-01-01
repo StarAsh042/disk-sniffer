@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2027-01-02
+
 ### Added
 
 - 发布版本清单（`latest.json`）新增 Ed25519 分离签名（`latest.json.sig`），更新构建产出 SHA-256SUMS 清单。

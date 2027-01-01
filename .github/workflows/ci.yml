@@ -180,7 +180,7 @@ jobs:
             echo '::warning::latest.json exists without latest.json.sig; skipping signature verification'
             exit 0
           fi
-          node scripts/release-meta.mjs verify
+          node scripts/release-meta.mjs verify --manifest latest.json --sig latest.json.sig
           version=$(node -p "require('./latest.json').version")
           tag="v$version"
           node scripts/release-meta.mjs check --manifest latest.json --version "$version" --repo "$GITHUB_REPOSITORY" --tag "$tag"

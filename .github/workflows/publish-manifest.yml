@@ -76,6 +76,6 @@ jobs:
             echo "### Update manifest verified"
             echo "- tag: \`$tag\`"
             echo "- version: \`$version\`"
-            jq -r '.assets[] | "- asset \`" + .name + "\` sha256 \`" + .sha256 + "\`"' "$tmp/latest.json"
+            jq -r '.assets[] | "- asset `\(.name)` sha256 `\(.sha256)`"' "$tmp/latest.json"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "published manifest verification passed for $tag"

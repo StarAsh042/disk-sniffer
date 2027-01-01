@@ -52,27 +52,39 @@ Disk Sniffer 是一个 Windows 桌面磁盘空间分析器：用嵌套方块图�
 |---|---|---|---|
 | Windows | 10 / 11，x64 | 是 | 目前只在 Windows 11 x64 上构建与验证 |
 | WebView2 Runtime | 系统自带或在线安装 | 是 | Windows 11 自带；Windows 10 可能需要安装 Evergreen Runtime |
-| Node.js | ≥ 18 | 开发 / 构建 | 前端依赖与 Tauri CLI |
-| Rust | stable，MSVC toolchain | 开发 / 构建 | 后端编译 |
+| Node.js | 22（见 `.nvmrc`） | 开发 / 构建 | 前端依赖与 Tauri CLI |
+| Rust | 1.101.0（见 `rust-toolchain.toml`），MSVC toolchain | 开发 / 构建 | 后端编译，包含 `rustfmt` 与 `clippy` |
 | DSH | 0.2.x | 否 | 「一键安装到 DSH」需要 `dsh-panel`；不装仍可复制指令手动接入其他客户端 |
 
 ## 安装
 
-当前没有公开的二进制发布，从源码构建：
+从 [GitHub Releases](https://github.com/StarAsh042/disk-sniffer/releases/latest) 下载最新安装包（当前已发布 1.4.0）：
+
+- 推荐：NSIS 安装包 `Disk.Sniffer_<版本>_x64-setup.exe`
+- 可选：MSI 安装包 `Disk.Sniffer_<版本>_x64_en-US.msi`
+
+> 安装包目前未做代码签名（Authenticode），Windows SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」。
+> 卸载：Windows 设置 → 应用 → Disk Sniffer → 卸载。
+
+从源码构建：
 
 ```powershell
-npm install
+npm ci
 npm run tauri build
 ```
 
 构建产物：
 
-- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.3.0_x64-setup.exe`（安装包，推荐）
-- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.3.0_x64_en-US.msi`
+- `src-tauri\target\release\bundle\nsis\Disk Sniffer_1.4.0_x64-setup.exe`（安装包，推荐）
+- `src-tauri\target\release\bundle\msi\Disk Sniffer_1.4.0_x64_en-US.msi`
 - 免安装：`src-tauri\target\release\disk-sniffer.exe`（同目录有 `disk-sniffer-mcp.exe` 时才能使用 MCP 接入）
 
-> 安装包未做代码签名，Windows SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」。
-> 卸载：Windows 设置 → 应用 → Disk Sniffer → 卸载。
+### 自动更新与回滚
+
+- 设置页「检查更新」会读取版本清单（`latest.json`），清单使用 Ed25519 分离签名（`latest.json.sig`）校验，公钥内置在程序中；签名不匹配、来源域名不在白名单 HTTPS 列表内时不会下载或安装。
+- 安装包下载到受限临时目录，文件名固定并核对清单中的 SHA-256；只有通过校验的安装包会被交给固定的安装脚本执行，不再用 `cmd /C` 拼接命令行。
+- 更新失败不会自动回滚。若新版本无法启动，请从 [Releases](https://github.com/StarAsh042/disk-sniffer/releases) 重新下载旧版本安装包手动安装。
+- 1.3.0 及更早版本的客户端不校验版本清单签名；升级到引入验签的版本后才会启用上述校验。
 
 ## 快速开始
 
@@ -106,6 +118,8 @@ npm run dev
 
 其他客户端的 JSON 配置（如 Claude Desktop 的 `%APPDATA%\Claude\claude_desktop_config.json`）可在应用内「接入指南」里复制。
 
+隐私与权限：程序不包含遥测或统计上报；扫描只读取本地目录与文件元数据，不修改、上传文件内容；MCP 服务器通过 stdio 只读查询扫描结果，不返回文件内容。网络访问仅用于检查更新与下载版本清单、安装包（GitHub 原始地址、CDN 与镜像）。界面设置保存在 WebView 的 localStorage，MCP 配置与心跳保存在 `%APPDATA%\disk-sniffer`。读取 NTFS MFT 需要卷句柄权限，权限不足时会自动回退到标准遍历。
+
 ## 使用
 
 MCP 工具（全部只读，不返回文件内容）：
@@ -125,6 +139,9 @@ MCP 工具（全部只读，不返回文件内容）：
 
 | 项目版本 | 平台 | 状态 |
 |---|---|---|
+| 1.4.0 | Windows 11 x64 | 自动化测试与 CI 构建通过，未做人工 GUI/安装验收 |
+| 1.4.0 | Windows 10 x64 | 未测试 |
+| 1.4.0 | macOS / Linux | 未测试（未构建） |
 | 1.3.0 | Windows 11 x64 | 已测试 |
 | 1.3.0 | Windows 10 x64 | 未测试 |
 | 1.3.0 | macOS / Linux | 未测试（未构建） |
@@ -155,7 +172,12 @@ assets/               README 截图
 
 分支流向：`feature/xxx` → `dev`（日常集成）→ `main`（发布版本）
 
-提交 PR 前请在本地运行 `npm run check`、`npm run build`，以及 `src-tauri` 下的 `cargo test`。
+提交 PR 前请在本地运行：
+
+- 根目录：`npm ci`、`npm run check`、`npm run build`、`node scripts/check-versions.mjs`
+- `src-tauri`：`cargo fmt --all --check`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --all --locked`
+
+CI 的唯一必需检查名为 `ci`，覆盖前端检查、Rust 格式 / clippy / 测试、Tauri 构建与依赖审计。
 
 ## 文档
 

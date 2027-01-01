@@ -1,0 +1,81 @@
+name: Verify Published Manifest
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify (e.g. v1.3.1)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-manifest-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Node (from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Verify published release and signed manifest (read-only)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$(printf '%s' "$RELEASE_TAG" | tr -d '\r\n')"
+          if [ -z "$tag" ]; then echo "缺少发布 tag" >&2; exit 1; fi
+          version="${tag#v}"
+          if [ "$version" = "$tag" ]; then echo "tag 必须以 v 开头: $tag" >&2; exit 1; fi
+          rel_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+          draft=$(printf '%s' "$rel_json" | jq -r '.draft')
+          pre=$(printf '%s' "$rel_json" | jq -r '.prerelease')
+          if [ "$draft" != "false" ]; then echo "Release $tag 仍为草稿，拒绝校验" >&2; exit 1; fi
+          if [ "$pre" != "false" ]; then echo "Release $tag 为预发布，拒绝校验" >&2; exit 1; fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "tag $tag 的提交不在 main 上" >&2
+            exit 1
+          fi
+          node scripts/check-versions.mjs --tag "$tag"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern latest.json --pattern latest.json.sig --dir "$tmp" --clobber
+          node scripts/release-meta.mjs verify --manifest "$tmp/latest.json" --sig "$tmp/latest.json.sig"
+          node scripts/release-meta.mjs check --manifest "$tmp/latest.json" --version "$version" --repo "$GITHUB_REPOSITORY" --tag "$tag"
+          asset_dir="$tmp/assets"
+          mkdir -p "$asset_dir"
+          while IFS=$'\t' read -r name sha; do
+            [ -n "$name" ] || continue
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$asset_dir" --clobber
+            actual=$(sha256sum "$asset_dir/$name" | awk '{print $1}')
+            if [ "$actual" != "$sha" ]; then
+              echo "资产 $name sha256 不匹配: 实际 $actual 清单 $sha" >&2
+              exit 1
+            fi
+            echo "verified asset $name ($actual)"
+          done < <(jq -r '.assets[] | [.name, .sha256] | @tsv' "$tmp/latest.json")
+          {
+            echo "### Update manifest verified"
+            echo "- tag: \`$tag\`"
+            echo "- version: \`$version\`"
+            jq -r '.assets[] | "- asset \`" + .name + "\` sha256 \`" + .sha256 + "\`"' "$tmp/latest.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "published manifest verification passed for $tag"

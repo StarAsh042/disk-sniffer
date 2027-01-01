@@ -43,12 +43,24 @@ fn u32_at(b: &[u8], off: usize) -> u32 {
 }
 fn u64_at(b: &[u8], off: usize) -> u64 {
     u64::from_le_bytes([
-        b[off], b[off + 1], b[off + 2], b[off + 3], b[off + 4], b[off + 5], b[off + 6], b[off + 7],
+        b[off],
+        b[off + 1],
+        b[off + 2],
+        b[off + 3],
+        b[off + 4],
+        b[off + 5],
+        b[off + 6],
+        b[off + 7],
     ])
 }
 
 fn utf16(b: &[u8]) -> String {
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -65,7 +77,7 @@ fn apply_fixup(buf: &mut [u8]) -> Option<()> {
     let check = [buf[usa_off], buf[usa_off + 1]];
     let sector = buf.len() / (usa_cnt - 1);
     for i in 1..usa_cnt {
-        let pos = i * sector - 2;
+        let pos = (i * sector).checked_sub(2)?;
         if pos + 2 > buf.len() {
             return None;
         }
@@ -92,9 +104,8 @@ pub fn parse_record(record: u64, buf: &[u8]) -> Option<MftEntry> {
     apply_fixup(&mut fixed)?;
     let used = (u32_at(&fixed, 24) as usize).min(fixed.len());
     let mut off = u16_at(&fixed, 20) as usize;
-    let mut best_name: Option<(u8, String)> = None;
+    let mut best_name: Option<(u8, String, u64)> = None;
     let mut fname_size = 0u64;
-    let mut parent = 0u64;
     let mut data_size: Option<u64> = None;
     while off + 16 <= used {
         let typ = u32_at(&fixed, off);
@@ -108,45 +119,54 @@ pub fn parse_record(record: u64, buf: &[u8]) -> Option<MftEntry> {
         let non_res = fixed[off + 8];
         let name_len = fixed[off + 9] as usize;
         if typ == ATTR_FILE_NAME && non_res == 0 {
-            let vlen = u32_at(&fixed, off + 16) as usize;
-            let voff = u16_at(&fixed, off + 20) as usize;
-            if voff + vlen <= len && vlen >= 66 {
-                let v = &fixed[off + voff..off + voff + vlen];
-                parent = u64_at(v, 0) & FILE_REF_MASK;
-                fname_size = u64_at(v, 48);
-                let nlen = v[64] as usize;
-                let ns = v[65];
-                if 66 + nlen * 2 <= v.len() {
-                    let name = utf16(&v[66..66 + nlen * 2]);
-                    // 命名空间优先级：Win32&DOS > Win32 > POSIX > DOS
-                    let pri = match ns {
-                        3 => 3,
-                        1 => 2,
-                        0 => 1,
-                        _ => 0,
-                    };
-                    if best_name.as_ref().is_none_or(|(p, _)| pri > *p) {
-                        best_name = Some((pri, name));
+            // 属性体至少要有 vlen/voff 两个字段（头 16 + 8 字节）
+            if len >= 24 {
+                let vlen = u32_at(&fixed, off + 16) as usize;
+                let voff = u16_at(&fixed, off + 20) as usize;
+                if voff + vlen <= len && vlen >= 66 {
+                    let v = &fixed[off + voff..off + voff + vlen];
+                    let ref_parent = u64_at(v, 0) & FILE_REF_MASK;
+                    fname_size = u64_at(v, 48);
+                    let nlen = v[64] as usize;
+                    let ns = v[65];
+                    if 66 + nlen * 2 <= v.len() {
+                        let name = utf16(&v[66..66 + nlen * 2]);
+                        // 命名空间优先级：Win32&DOS > Win32 > POSIX > DOS
+                        let pri = match ns {
+                            3 => 3,
+                            1 => 2,
+                            0 => 1,
+                            _ => 0,
+                        };
+                        if best_name.as_ref().is_none_or(|(p, _, _)| pri > *p) {
+                            best_name = Some((pri, name, ref_parent));
+                        }
                     }
                 }
             }
         } else if typ == ATTR_DATA && name_len == 0 {
             let size = if non_res == 0 {
-                u32_at(&fixed, off + 16) as u64
+                (len >= 20).then(|| u32_at(&fixed, off + 16) as u64)
             } else {
-                u64_at(&fixed, off + 48)
+                (len >= 56).then(|| u64_at(&fixed, off + 48))
             };
-            data_size = Some(data_size.map_or(size, |s| s.max(size)));
+            if let Some(size) = size {
+                data_size = Some(data_size.map_or(size, |s| s.max(size)));
+            }
         }
         off += len;
     }
-    let (_, name) = best_name?;
+    let (_, name, parent) = best_name?;
     Some(MftEntry {
         record,
         parent,
         name,
         is_dir,
-        size: if is_dir { 0 } else { data_size.unwrap_or(fname_size) },
+        size: if is_dir {
+            0
+        } else {
+            data_size.unwrap_or(fname_size)
+        },
     })
 }
 
@@ -164,7 +184,7 @@ pub fn parse_runs(data: &[u8]) -> Vec<(u64, u64, u64)> {
         }
         let len_size = (header & 0x0F) as usize;
         let off_size = (header >> 4) as usize;
-        if len_size == 0 || off_size == 0 || i + len_size + off_size > data.len() {
+        if len_size == 0 || i + len_size + off_size > data.len() {
             break;
         }
         let mut len = 0u64;
@@ -172,6 +192,11 @@ pub fn parse_runs(data: &[u8]) -> Vec<(u64, u64, u64)> {
             len |= (data[i + j] as u64) << (8 * j);
         }
         i += len_size;
+        if off_size == 0 {
+            // 稀疏段：不分配 LCN（不产生 extent），但 VCN 照常推进
+            vcn += len;
+            continue;
+        }
         let mut raw = 0u64;
         for j in 0..off_size {
             raw |= (data[i + j] as u64) << (8 * j);
@@ -195,7 +220,8 @@ pub fn parse_runs(data: &[u8]) -> Vec<(u64, u64, u64)> {
 /// 把 MFT 条目组织成 arena：从根目录广度优先，保证子节点下标大于父节点下标。
 /// `root_name` 是根节点显示名（如 `C:`）。
 pub fn build_arena(entries: Vec<MftEntry>, root_name: &str) -> VolumeTree {
-    let mut by_record: HashMap<u64, MftEntry> = entries.into_iter().map(|e| (e.record, e)).collect();
+    let mut by_record: HashMap<u64, MftEntry> =
+        entries.into_iter().map(|e| (e.record, e)).collect();
     by_record.remove(&ROOT_RECORD);
     let mut children: HashMap<u64, Vec<u64>> = HashMap::new();
     for (rec, e) in &by_record {
@@ -222,7 +248,9 @@ pub fn build_arena(entries: Vec<MftEntry>, root_name: &str) -> VolumeTree {
     while let Some((rec, parent_idx)) = queue.pop_front() {
         let kids = children.remove(&rec).unwrap_or_default();
         for c in kids {
-            let Some(e) = by_record.remove(&c) else { continue };
+            let Some(e) = by_record.remove(&c) else {
+                continue;
+            };
             let id = arena.len() as u32;
             arena.push(Node {
                 name: e.name,
@@ -245,7 +273,13 @@ pub fn build_arena(entries: Vec<MftEntry>, root_name: &str) -> VolumeTree {
     let errors = by_record.len() as u64;
     // 大小沿父链聚合（arena 顺序保证子节点在父节点之后）
     aggregate_sizes(&mut arena);
-    VolumeTree { arena, root: 0, files, dirs, errors }
+    VolumeTree {
+        arena,
+        root: 0,
+        files,
+        dirs,
+        errors,
+    }
 }
 
 /// 在已建好的 arena 上应用排除规则（名称匹配任意层级，或相对卷根的路径前缀），
@@ -285,7 +319,12 @@ fn prune_excluded(arena: Vec<Node>, root_path: &str, excludes: &[String]) -> Vec
         // 目录大小清零后重新聚合（原 arena 已聚合过，直接再加会重复计数）；
         // children 必须清空重建，否则旧的子 id 会和新 id 一起留下，同一子树被画两次
         let size = if n.kind == Kind::Dir { 0 } else { n.size };
-        kept.push(Node { parent, size, children: Vec::new(), ..n });
+        kept.push(Node {
+            parent,
+            size,
+            children: Vec::new(),
+            ..n
+        });
         if let Some(p) = parent {
             kept[p as usize].children.push(id);
         }
@@ -298,7 +337,11 @@ fn prune_excluded(arena: Vec<Node>, root_path: &str, excludes: &[String]) -> Vec
 fn resolve_prefix(arena: &[Node], root_path: &str, pat: &str) -> Option<u32> {
     let p = pat.trim().trim_end_matches(['\\', '/']).to_lowercase();
     let root = root_path.trim_end_matches(['\\', '/']).to_lowercase();
-    let rel = if p.starts_with(&root) { &p[root.len()..] } else { p.as_str() };
+    let rel = if p.starts_with(&root) {
+        &p[root.len()..]
+    } else {
+        p.as_str()
+    };
     let mut cur = 0u32;
     for comp in rel.split(['\\', '/']).filter(|c| !c.is_empty()) {
         let comp = comp.trim_end_matches(':');
@@ -386,7 +429,7 @@ mod volume {
         let mut ret = 0u32;
         let ok = unsafe {
             DeviceIoControl(
-                f.as_raw_handle() as *mut core::ffi::c_void,
+                f.as_raw_handle(),
                 FSCTL_GET_NTFS_VOLUME_DATA,
                 std::ptr::null_mut(),
                 0,
@@ -511,6 +554,12 @@ pub use volume::scan_volume;
 mod tests {
     use super::*;
 
+    use std::path::Path;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use crate::scan::{run_scan_with_sink, ScanFramePayload, ScanSink};
+    use crate::state::{ScanEngine, ScanProgress, ScanSummary, SessionScanState};
+
     fn push_attr(buf: &mut Vec<u8>, typ: u32, body: &[u8], non_res: u8) {
         assert_eq!(buf.len() % 8, 0);
         let mut data = body.to_vec();
@@ -622,11 +671,41 @@ mod tests {
     #[test]
     fn builds_arena_from_records() {
         let entries = vec![
-            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
-            MftEntry { record: 100, parent: 5, name: "dir".into(), is_dir: true, size: 0 },
-            MftEntry { record: 101, parent: 100, name: "big.bin".into(), is_dir: false, size: 500 },
-            MftEntry { record: 102, parent: 5, name: "small.txt".into(), is_dir: false, size: 300 },
-            MftEntry { record: 103, parent: 999, name: "orphan".into(), is_dir: false, size: 1 },
+            MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 100,
+                parent: 5,
+                name: "dir".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 101,
+                parent: 100,
+                name: "big.bin".into(),
+                is_dir: false,
+                size: 500,
+            },
+            MftEntry {
+                record: 102,
+                parent: 5,
+                name: "small.txt".into(),
+                is_dir: false,
+                size: 300,
+            },
+            MftEntry {
+                record: 103,
+                parent: 999,
+                name: "orphan".into(),
+                is_dir: false,
+                size: 1,
+            },
         ];
         let t = build_arena(entries, "C:");
         assert_eq!(t.root, 0);
@@ -648,12 +727,48 @@ mod tests {
     #[test]
     fn excludes_prune_subtrees() {
         let entries = vec![
-            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
-            MftEntry { record: 100, parent: 5, name: "skip".into(), is_dir: true, size: 0 },
-            MftEntry { record: 101, parent: 100, name: "a.bin".into(), is_dir: false, size: 400 },
-            MftEntry { record: 102, parent: 5, name: "keep.bin".into(), is_dir: false, size: 100 },
-            MftEntry { record: 103, parent: 5, name: "keepdir".into(), is_dir: true, size: 0 },
-            MftEntry { record: 104, parent: 103, name: "b.bin".into(), is_dir: false, size: 200 },
+            MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 100,
+                parent: 5,
+                name: "skip".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 101,
+                parent: 100,
+                name: "a.bin".into(),
+                is_dir: false,
+                size: 400,
+            },
+            MftEntry {
+                record: 102,
+                parent: 5,
+                name: "keep.bin".into(),
+                is_dir: false,
+                size: 100,
+            },
+            MftEntry {
+                record: 103,
+                parent: 5,
+                name: "keepdir".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 104,
+                parent: 103,
+                name: "b.bin".into(),
+                is_dir: false,
+                size: 200,
+            },
         ];
         let t = build_arena(entries.clone(), "C:");
         assert_eq!(t.arena[0].size, 700);
@@ -667,7 +782,9 @@ mod tests {
         // 路径前缀规则：C:\keepdir 整棵子树消失
         let t2 = build_arena(entries, "C:");
         let pruned2 = prune_excluded(t2.arena, "C:\\", &["C:\\keepdir".into()]);
-        assert!(pruned2.iter().all(|n| n.name != "keepdir" && n.name != "b.bin"));
+        assert!(pruned2
+            .iter()
+            .all(|n| n.name != "keepdir" && n.name != "b.bin"));
         assert_eq!(pruned2[0].size, 500);
         for (i, n) in pruned2.iter().enumerate() {
             if let Some(p) = n.parent {
@@ -675,20 +792,346 @@ mod tests {
             }
             // children 必须是重建后的新 id：不能残留旧 id（否则同一子树会被画两次）
             for &c in &n.children {
-                assert_eq!(pruned2[c as usize].parent, Some(i as u32), "children 里有陈旧 id");
+                assert_eq!(
+                    pruned2[c as usize].parent,
+                    Some(i as u32),
+                    "children 里有陈旧 id"
+                );
             }
             assert_eq!(
                 n.children.len(),
-                pruned2.iter().filter(|m| m.parent == Some(i as u32)).count(),
+                pruned2
+                    .iter()
+                    .filter(|m| m.parent == Some(i as u32))
+                    .count(),
                 "children 数与实际子节点数不一致"
             );
         }
 
         // 空规则原样返回
-        let t3 = build_arena(vec![
-            MftEntry { record: 5, parent: 5, name: ".".into(), is_dir: true, size: 0 },
-        ], "C:");
+        let t3 = build_arena(
+            vec![MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            }],
+            "C:",
+        );
         assert_eq!(prune_excluded(t3.arena, "C:\\", &[]).len(), 1);
+    }
+
+    /// 构造 FILE_NAME 属性的值体：parent(8) + 时间戳(32) + alloc(8) + real size(8)
+    /// + flags/reparse(8) + name_len(1) + namespace(1) + UTF-16 名称。
+    fn fn_body(parent: u64, name: &str, ns: u8, size: u64) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&parent.to_le_bytes());
+        v.extend_from_slice(&[0u8; 32]);
+        v.extend_from_slice(&[0u8; 8]);
+        v.extend_from_slice(&size.to_le_bytes());
+        v.extend_from_slice(&[0u8; 8]);
+        let units: Vec<u16> = name.encode_utf16().collect();
+        v.push(units.len() as u8);
+        v.push(ns);
+        for u in &units {
+            v.extend_from_slice(&u.to_le_bytes());
+        }
+        v
+    }
+
+    /// 按 (类型, 属性体, 非驻留标志) 列表拼一条 1024 字节、带 fixup 的 FILE 记录。
+    fn record_with(attrs: &[(u32, Vec<u8>, u8)]) -> Vec<u8> {
+        let mut rec = vec![0u8; 1024];
+        let mut body: Vec<u8> = Vec::new();
+        for (typ, data, non_res) in attrs {
+            push_attr(&mut body, *typ, data, *non_res);
+        }
+        body.extend_from_slice(&ATTR_END.to_le_bytes());
+        body.extend_from_slice(&[0u8; 4]);
+        let used = 56 + body.len();
+        assert!(used <= 1024, "记录超长");
+        rec[56..used].copy_from_slice(&body);
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // usa_offset
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes()); // usa_count
+        rec[16..18].copy_from_slice(&1u16.to_le_bytes()); // sequence
+        rec[20..22].copy_from_slice(&56u16.to_le_bytes()); // first attr
+        rec[22..24].copy_from_slice(&1u16.to_le_bytes()); // in-use
+        rec[24..28].copy_from_slice(&(used as u32).to_le_bytes());
+        rec[28..32].copy_from_slice(&1024u32.to_le_bytes());
+        rec[48] = 0xAA;
+        rec[49] = 0xAA;
+        rec[50] = 0x11;
+        rec[51] = 0x22;
+        rec[52] = 0x33;
+        rec[53] = 0x44;
+        rec[510] = 0xAA;
+        rec[511] = 0xAA;
+        rec[1022] = 0xAA;
+        rec[1023] = 0xAA;
+        rec
+    }
+
+    /// 1024 字节记录：首属性占 56..1008（len=952），尾属性只有 16 字节头（1008..1024）。
+    fn short_attr_record(typ: u32) -> Vec<u8> {
+        let mut rec = vec![0u8; 1024];
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // usa_offset
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes()); // usa_count
+        rec[16..18].copy_from_slice(&1u16.to_le_bytes()); // sequence
+        rec[20..22].copy_from_slice(&56u16.to_le_bytes()); // first attr
+        rec[22..24].copy_from_slice(&1u16.to_le_bytes()); // in-use
+        rec[24..28].copy_from_slice(&1024u32.to_le_bytes()); // used
+        rec[28..32].copy_from_slice(&1024u32.to_le_bytes()); // alloc
+                                                             // attr1 @56：驻留 ATTR_DATA，len=952，value_len/value_off 均为 0
+        rec[56..60].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        rec[60..64].copy_from_slice(&952u32.to_le_bytes());
+        // attr2 @1008：len=16 的短属性，只有 16 字节头、没有属性体
+        rec[1008..1012].copy_from_slice(&typ.to_le_bytes());
+        rec[1012..1016].copy_from_slice(&16u32.to_le_bytes());
+        rec[1016] = if typ == ATTR_DATA { 1 } else { 0 }; // non_res
+        rec[1017] = 0; // name_len
+        rec[48] = 0xAA;
+        rec[49] = 0xAA;
+        rec[50] = 0x11;
+        rec[51] = 0x22;
+        rec[52] = 0x33;
+        rec[53] = 0x44;
+        rec[510] = 0xAA;
+        rec[511] = 0xAA;
+        rec[1022] = 0xAA;
+        rec[1023] = 0xAA;
+        rec
+    }
+
+    /// 回归（D1）：属性长度恰好 16 字节时，FILE_NAME / 非驻留 DATA 不能越界读属性体。
+    #[test]
+    fn audit_parse_record_short_attribute_does_not_panic() {
+        for typ in [ATTR_DATA, ATTR_FILE_NAME] {
+            let rec = short_attr_record(typ);
+            let r = std::panic::catch_unwind(|| parse_record(0, &rec));
+            assert!(r.is_ok(), "短属性 type=0x{typ:x} 导致 parse_record panic");
+            assert!(r.unwrap().is_none(), "畸形短属性记录应被忽略");
+        }
+    }
+
+    /// 回归（D2）：退化 usa_count 不能触发 usize 下溢 panic。
+    #[test]
+    fn audit_apply_fixup_degenerate_usa_count_does_not_panic() {
+        // 8 字节缓冲 + usa_cnt=8：若绕过前置边界检查，sector=1 时 i*sector-2 会下溢
+        let mut buf = vec![0u8; 8];
+        buf[0..4].copy_from_slice(b"FILE");
+        buf[6..8].copy_from_slice(&8u16.to_le_bytes());
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply_fixup(&mut buf)));
+        assert!(r.is_ok(), "apply_fixup 不应 panic");
+        assert!(r.unwrap().is_none(), "非法 usa_count 应返回 None");
+        // 经 parse_record 的路径同样不应 panic
+        let r2 = std::panic::catch_unwind(|| parse_record(0, &buf));
+        assert!(r2.is_ok(), "parse_record 不应 panic");
+    }
+
+    /// 回归（D3）：稀疏段（off_size=0）不占 LCN，但要推进 VCN 且不能中止后续段。
+    #[test]
+    fn audit_parse_runs_handles_sparse_runs() {
+        // 0x11 len=1 off=+5；0x01 len=2（稀疏）；0x11 len=3 off=+1
+        let data = [0x11, 0x01, 0x05, 0x01, 0x02, 0x11, 0x03, 0x01];
+        assert_eq!(parse_runs(&data), vec![(0, 5, 1), (3, 6, 3)]);
+    }
+
+    /// 回归（D4）：parent 必须与选中的 best_name 来自同一条 FILE_NAME 属性。
+    #[test]
+    fn audit_file_name_parent_matches_best_name() {
+        let rec = record_with(&[
+            (ATTR_FILE_NAME, fn_body(100, "LongName", 1, 0), 0),
+            (ATTR_FILE_NAME, fn_body(200, "LONGNA~1", 2, 0), 0),
+        ]);
+        let e = parse_record(42, &rec).expect("应解析出条目");
+        assert_eq!(e.name, "LongName");
+        assert_eq!(
+            e.parent, 100,
+            "parent 应来自被选中的 LongName 属性（而非后面的 DOS 短名）"
+        );
+    }
+
+    struct CollectSink {
+        summary: StdMutex<Option<ScanSummary>>,
+    }
+
+    impl ScanSink for CollectSink {
+        fn wants_frames(&self) -> bool {
+            false
+        }
+        fn on_frame(&self, _frame: &ScanFramePayload) {}
+        fn on_progress(&self, _progress: &ScanProgress) {}
+        fn on_complete(&self, summary: &ScanSummary) {
+            *self.summary.lock().unwrap() = Some(summary.clone());
+        }
+        fn on_error(&self, message: &str) {
+            panic!("扫描失败：{message}");
+        }
+    }
+
+    /// 以 Walk 引擎同步扫描（不依赖 Tauri 事件）。
+    fn walk_fixture(root: &Path, excludes: &[String]) -> (ScanSummary, Arc<Vec<Node>>) {
+        let st = Arc::new(SessionScanState::new());
+        *st.engine.lock().unwrap() = ScanEngine::Walk;
+        *st.excludes.lock().unwrap() = excludes.to_vec();
+        let sink = Arc::new(CollectSink {
+            summary: StdMutex::new(None),
+        });
+        let dyn_sink: Arc<dyn ScanSink> = sink.clone();
+        run_scan_with_sink(
+            "audit".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+            dyn_sink,
+        );
+        let summary = sink
+            .summary
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("应收到完成事件");
+        let tree = st.tree.lock().unwrap().clone().expect("应发布树");
+        (summary, tree.arena.clone())
+    }
+
+    /// 除根节点外的相对路径集合（'/' 连接），用于比较两引擎条目是否一致。
+    fn relative_paths(arena: &[Node]) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in arena.iter().filter(|n| n.parent.is_some()) {
+            let mut parts = vec![n.name.clone()];
+            let mut cur = n.parent;
+            while let Some(p) = cur {
+                let pn = &arena[p as usize];
+                if pn.parent.is_none() {
+                    break;
+                }
+                parts.push(pn.name.clone());
+                cur = pn.parent;
+            }
+            parts.reverse();
+            out.push(parts.join("/"));
+        }
+        out.sort();
+        out
+    }
+
+    fn parity_entries() -> Vec<MftEntry> {
+        vec![
+            MftEntry {
+                record: 5,
+                parent: 5,
+                name: ".".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 100,
+                parent: 5,
+                name: "skip".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 101,
+                parent: 100,
+                name: "c.bin".into(),
+                is_dir: false,
+                size: 5,
+            },
+            MftEntry {
+                record: 102,
+                parent: 5,
+                name: "keepdir".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 103,
+                parent: 102,
+                name: "d.bin".into(),
+                is_dir: false,
+                size: 7,
+            },
+            MftEntry {
+                record: 104,
+                parent: 5,
+                name: "node_modules".into(),
+                is_dir: true,
+                size: 0,
+            },
+            MftEntry {
+                record: 105,
+                parent: 104,
+                name: "e.js".into(),
+                is_dir: false,
+                size: 3,
+            },
+            MftEntry {
+                record: 106,
+                parent: 5,
+                name: "a.bin".into(),
+                is_dir: false,
+                size: 10,
+            },
+        ]
+    }
+
+    /// 回归（D12）：Walk 与 MFT 的排除语义必须一致——只匹配扫描根之下，
+    /// 扫描根与祖先目录名不参与匹配；名称规则与路径前缀规则结果一致。
+    #[test]
+    fn audit_exclusion_parity_between_walk_and_mft() {
+        let base = std::env::temp_dir().join("disk-sniffer-audit-d12");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("unique-parent").join("proj");
+        std::fs::create_dir_all(root.join("skip")).unwrap();
+        std::fs::create_dir_all(root.join("keepdir")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("a.bin"), vec![0u8; 10]).unwrap();
+        std::fs::write(root.join("skip").join("c.bin"), vec![0u8; 5]).unwrap();
+        std::fs::write(root.join("keepdir").join("d.bin"), vec![0u8; 7]).unwrap();
+        std::fs::write(root.join("node_modules").join("e.js"), vec![0u8; 3]).unwrap();
+
+        let root_display = root.to_string_lossy().into_owned();
+        let rule_sets: Vec<Vec<String>> = vec![
+            vec!["skip".into()],
+            vec!["node_modules".into()],
+            vec!["keepdir".into()],
+            vec!["unique-parent".into()],
+            vec!["proj".into()],
+            vec![format!("{root_display}\\keepdir")],
+            vec!["skip".into(), format!("{root_display}\\keepdir")],
+        ];
+        for excludes in &rule_sets {
+            let (summary, walk_arena) = walk_fixture(&root, excludes);
+            let mft_arena = prune_excluded(
+                build_arena(parity_entries(), "proj").arena,
+                &root_display,
+                excludes,
+            );
+            assert_eq!(
+                relative_paths(&walk_arena),
+                relative_paths(&mft_arena),
+                "排除规则 {excludes:?} 下两引擎条目不一致"
+            );
+            let mft_files = mft_arena.iter().filter(|n| n.kind == Kind::File).count() as u64;
+            let mft_dirs = mft_arena.iter().filter(|n| n.kind == Kind::Dir).count() as u64;
+            assert_eq!(
+                summary.files, mft_files,
+                "排除规则 {excludes:?} 下文件数不一致"
+            );
+            assert_eq!(
+                summary.dirs, mft_dirs,
+                "排除规则 {excludes:?} 下目录数不一致"
+            );
+            assert_eq!(
+                summary.total_size, mft_arena[0].size,
+                "排除规则 {excludes:?} 下总大小不一致"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// 真机冒烟：直读本机 C: 卷的 $MFT（需要管理员权限）。默认忽略：
@@ -727,7 +1170,11 @@ mod tests {
             }
             // 剪枝重建后 children 不能残留旧 id（否则同一子树会被画两次）
             for &c in &n.children {
-                assert_eq!(t.arena[c as usize].parent, Some(i as u32), "children 里有陈旧 id");
+                assert_eq!(
+                    t.arena[c as usize].parent,
+                    Some(i as u32),
+                    "children 里有陈旧 id"
+                );
             }
         }
     }

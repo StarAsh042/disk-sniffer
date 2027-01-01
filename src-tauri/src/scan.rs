@@ -15,15 +15,27 @@ use tauri::Emitter;
 
 use crate::layout::{self, RectNode};
 use crate::state::{
-    Kind, Node, ScanProgress, ScanSummary, Tree, SessionScanState, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
+    Kind, Node, ScanProgress, ScanSummary, SessionScanState, Tree, FRAME_MAX_DEPTH, FRAME_MAX_RECTS,
 };
+
+/// 路径前缀比较，大小写不敏感（Windows 盘符/挂载点大小写任意）。
+fn starts_with_ignore_case(path: &Path, prefix: &Path) -> bool {
+    let p: Vec<_> = path.components().collect();
+    let r: Vec<_> = prefix.components().collect();
+    p.len() >= r.len()
+        && p.iter().zip(&r).all(|(a, b)| {
+            a.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+        })
+}
 
 /// 按路径前缀匹配所在卷（取最长匹配），返回可用空间快照。
 fn disk_free_for(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .iter()
-        .filter(|d| path.starts_with(d.mount_point()))
+        .filter(|d| starts_with_ignore_case(path, d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space())
 }
@@ -33,7 +45,7 @@ fn disk_used_for(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .iter()
-        .filter(|d| path.starts_with(d.mount_point()))
+        .filter(|d| starts_with_ignore_case(path, d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.total_space() - d.available_space())
 }
@@ -41,9 +53,15 @@ fn disk_used_for(path: &Path) -> Option<u64> {
 /// 判断扫描根是否为卷根（挂载点本身）：决定是否创建可用空间伪节点。
 fn is_volume_root(path: &Path) -> bool {
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    let norm = path.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+    let norm = path
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_string();
     disks.iter().any(|d| {
-        d.mount_point().to_string_lossy().trim_end_matches(['\\', '/']) == norm
+        d.mount_point()
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .eq_ignore_ascii_case(&norm)
     })
 }
 
@@ -78,7 +96,11 @@ fn add_size_to_ancestors(arena: &mut [Node], start: u32, delta: u64) {
 
 /// 确保路径对应的目录节点存在，返回 (节点 id, 是否新创建)。
 /// 父目录不存在时递归创建（罕见：正常情况下 jwalk 先产出父目录）。
-fn ensure_dir(path: &Path, arena: &mut Vec<Node>, dir_index: &mut HashMap<PathBuf, u32>) -> (u32, bool) {
+fn ensure_dir(
+    path: &Path,
+    arena: &mut Vec<Node>,
+    dir_index: &mut HashMap<PathBuf, u32>,
+) -> (u32, bool) {
     if let Some(&id) = dir_index.get(path) {
         return (id, false);
     }
@@ -111,6 +133,7 @@ fn ensure_dir(path: &Path, arena: &mut Vec<Node>, dir_index: &mut HashMap<PathBu
 /// 目录遍历是深度优先的——扫完第一个一级目录的整棵子树才会轮到第二个，
 /// 没有这一步，一级目录就会一个接一个地冒出来。
 /// 返回已入树的文件路径，主循环再次遇到时跳过，避免重复入树与计数。
+#[allow(clippy::too_many_arguments)]
 fn prelist_root(
     root: &Path,
     root_id: u32,
@@ -139,7 +162,7 @@ fn prelist_root(
             }
         };
         let path = entry.path();
-        if is_excluded(&path, excludes) {
+        if is_excluded_under(&path, root, excludes) {
             continue;
         }
         let Ok(md) = std::fs::symlink_metadata(&path) else {
@@ -192,7 +215,9 @@ fn mark_unaccessible(
         arena[id as usize].pending = false;
         return;
     }
-    let Some(parent_path) = path.parent() else { return };
+    let Some(parent_path) = path.parent() else {
+        return;
+    };
     let (parent, _) = ensure_dir(parent_path, arena, dir_index);
     let id = arena.len() as u32;
     arena.push(Node {
@@ -213,9 +238,10 @@ fn flush_unaccessible(
     dir_index: &mut HashMap<PathBuf, u32>,
     failed_dirs: &StdMutex<HashSet<PathBuf>>,
 ) {
-    let dirs: Vec<PathBuf> = std::mem::take(&mut *failed_dirs.lock().unwrap_or_else(|e| e.into_inner()))
-        .into_iter()
-        .collect();
+    let dirs: Vec<PathBuf> =
+        std::mem::take(&mut *failed_dirs.lock().unwrap_or_else(|e| e.into_inner()))
+            .into_iter()
+            .collect();
     for p in dirs {
         let (parent, _) = ensure_dir(&p, arena, dir_index);
         let id = arena.len() as u32;
@@ -275,11 +301,27 @@ struct FrameSource<'a> {
 }
 
 impl FrameSource<'_> {
-    fn emit(&self, arena: &[Node], frame_index: u32, files: u64, dirs: u64, bytes: u64, current: &str) {
+    fn emit(
+        &self,
+        arena: &[Node],
+        frame_index: u32,
+        files: u64,
+        dirs: u64,
+        bytes: u64,
+        current: &str,
+    ) {
         if self.sink.wants_frames() {
-            let (vw, vh) = *self.state.viewport.lock().unwrap_or_else(|e| e.into_inner());
+            let (vw, vh) = *self
+                .state
+                .viewport
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             // 预览根跟随前端导航：默认扫描根，可被 set_preview_root 切换
-            let proot = *self.state.preview_root.lock().unwrap_or_else(|e| e.into_inner());
+            let proot = *self
+                .state
+                .preview_root
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut rects = layout::layout(
                 arena,
                 proot,
@@ -325,30 +367,74 @@ fn display_name(p: &Path) -> String {
         .unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
-/// 命中排除规则：条目名（任意层级）或路径前缀，大小写不敏感。
-/// 规则里带路径分隔符 / 盘符时按路径前缀匹配，否则按任意一级的名称匹配。
-fn is_excluded(path: &Path, excludes: &[String]) -> bool {
+/// 规范化单个路径分量：去盘符冒号、转小写。
+fn normalize_component(comp: &str) -> String {
+    comp.trim_end_matches(':').to_lowercase()
+}
+
+/// 路径的规范化小写分量序列。
+fn path_components_lower(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|c| normalize_component(&c.as_os_str().to_string_lossy()))
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// 命中排除规则，且只匹配扫描根之下的条目：扫描根自身及其祖先目录名不参与匹配。
+/// 名称规则匹配根下任意一级名称；带分隔符 / 盘符的规则按相对扫描根的路径前缀匹配。
+fn is_excluded_under(path: &Path, root: &Path, excludes: &[String]) -> bool {
     if excludes.is_empty() {
         return false;
     }
+    let path_comps = path_components_lower(path);
+    let root_comps = path_components_lower(root);
+    let rel: &[String] = if root_comps.is_empty() {
+        // 未提供扫描根：沿用整条路径匹配（兼容旧调用）
+        &path_comps[..]
+    } else {
+        if path_comps.len() <= root_comps.len() || !path_comps.starts_with(&root_comps) {
+            return false;
+        }
+        &path_comps[root_comps.len()..]
+    };
     let path_str = path.to_string_lossy().to_lowercase();
-    let components: Vec<String> = path
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .collect();
+    let root_str = root
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
     excludes.iter().any(|raw| {
         let pat = raw.trim().trim_end_matches(['\\', '/']).to_lowercase();
         if pat.is_empty() {
             return false;
         }
         if pat.contains('\\') || pat.contains('/') || pat.contains(':') {
-            path_str == pat
-                || path_str.starts_with(&format!("{pat}\\"))
-                || path_str.starts_with(&format!("{pat}/"))
+            if root_comps.is_empty() {
+                return path_str == pat
+                    || path_str.starts_with(&format!("{pat}\\"))
+                    || path_str.starts_with(&format!("{pat}/"));
+            }
+            let rest = if !root_str.is_empty() && pat.starts_with(&root_str) {
+                &pat[root_str.len()..]
+            } else {
+                pat.as_str()
+            };
+            let pat_comps: Vec<String> = rest
+                .split(['\\', '/'])
+                .map(normalize_component)
+                .filter(|c| !c.is_empty())
+                .collect();
+            rel.starts_with(&pat_comps)
         } else {
-            components.iter().any(|c| c == &pat)
+            let name = normalize_component(&pat);
+            rel.contains(&name)
         }
     })
+}
+
+/// 兼容旧调用：不限定扫描根（整条路径参与匹配）。仅供测试与旧语义回归使用。
+#[cfg(test)]
+fn is_excluded(path: &Path, excludes: &[String]) -> bool {
+    is_excluded_under(path, Path::new(""), excludes)
 }
 
 /// 扫描入口（运行在独立线程）。泛型化运行时以便集成测试使用 mock 运行时；
@@ -388,6 +474,7 @@ pub fn run_scan_with_sink(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
@@ -426,8 +513,11 @@ mod tests {
             let dir = root.join(format!("dir_{d}"));
             std::fs::create_dir_all(&dir).unwrap();
             for f in 0..40u32 {
-                std::fs::write(dir.join(format!("f_{d}_{f}.txt")), vec![0u8; (f as usize + 1) * 100])
-                    .unwrap();
+                std::fs::write(
+                    dir.join(format!("f_{d}_{f}.txt")),
+                    vec![0u8; (f as usize + 1) * 100],
+                )
+                .unwrap();
             }
         }
 
@@ -448,7 +538,12 @@ mod tests {
 
         let st = Arc::new(SessionScanState::new());
         st.frame_interval_ms.store(0, Ordering::SeqCst);
-        run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
+        run_scan(
+            handle.clone(),
+            "test".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+        );
 
         // 完成事件：目录 4（根 + 3 子目录）、文件 120、总大小 246,000 字节
         let s = summaries.lock().unwrap();
@@ -460,7 +555,7 @@ mod tests {
 
         // 预览帧：至少一帧，全部 provisional，首个矩形为根，大小不超过最终值
         let f = frames.lock().unwrap();
-        assert!(f.len() >= 1, "应至少推送一帧实时预览");
+        assert!(!f.is_empty(), "应至少推送一帧实时预览");
         let last = f.last().unwrap();
         assert!(!last.rects.is_empty());
         assert!(last.rects.iter().all(|r| r.provisional));
@@ -480,7 +575,12 @@ mod tests {
         );
 
         // 树已发布，且与汇总一致；临时目录非卷根 → 不应有可用空间伪节点
-        let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
+        let tree = st
+            .tree
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap();
         assert_eq!(tree.arena[tree.root as usize].size, s[0].total_size);
         assert!(
             tree.arena.iter().all(|n| !n.pending),
@@ -530,10 +630,7 @@ mod tests {
         let t = std::thread::spawn(move || run_scan(h, "test".into(), st2, path));
 
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(
-            st.scanning.load(Ordering::SeqCst),
-            "暂停态下扫描不应结束"
-        );
+        assert!(st.scanning.load(Ordering::SeqCst), "暂停态下扫描不应结束");
 
         st.paused.store(false, Ordering::SeqCst);
         t.join().unwrap();
@@ -622,7 +719,12 @@ mod tests {
         // 用户视角：取消后立即重新扫描（同一窗口状态）应成功且完整
         st.cancel.store(false, Ordering::SeqCst);
         st.scanning.store(true, Ordering::SeqCst);
-        run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
+        run_scan(
+            handle.clone(),
+            "test".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+        );
         assert!(!st.scanning.load(Ordering::SeqCst));
         assert_eq!(summaries.lock().unwrap().len(), 2);
         assert!(!summaries.lock().unwrap()[1].cancelled);
@@ -825,7 +927,12 @@ mod tests {
 
         let st = Arc::new(SessionScanState::new());
         st.frame_interval_ms.store(0, Ordering::SeqCst);
-        run_scan(handle, "test".into(), st.clone(), root.to_string_lossy().into_owned());
+        run_scan(
+            handle,
+            "test".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+        );
 
         let s = summaries.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -841,7 +948,12 @@ mod tests {
         assert!(top.iter().filter(|r| !r.pending).all(|r| r.size == 1000));
 
         // 最终树：根的直接子节点恰好 6 个，无重复；每个文件节点都是真实大小
-        let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
+        let tree = st
+            .tree
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap();
         assert_eq!(tree.arena[tree.root as usize].children.len(), 6);
         let file_sizes: Vec<u64> = tree
             .arena
@@ -909,7 +1021,12 @@ mod tests {
         // 用户点 🔄 扫描：立即重扫（同一窗口状态）
         st.cancel.store(false, Ordering::SeqCst);
         st.scanning.store(true, Ordering::SeqCst);
-        run_scan(handle.clone(), "test".into(), st.clone(), root.to_string_lossy().into_owned());
+        run_scan(
+            handle.clone(),
+            "test".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+        );
         assert!(!st.scanning.load(Ordering::SeqCst));
         assert_eq!(summaries.lock().unwrap().len(), 2);
 
@@ -929,7 +1046,11 @@ mod tests {
         std::fs::write(root.join("keep.bin"), vec![0u8; 1000]).unwrap();
         std::fs::write(root.join("keep-dir").join("c.bin"), vec![0u8; 500]).unwrap();
         std::fs::write(root.join("skip-me").join("a.bin"), vec![0u8; 2000]).unwrap();
-        std::fs::write(root.join("skip-me").join("sub").join("b.bin"), vec![0u8; 3000]).unwrap();
+        std::fs::write(
+            root.join("skip-me").join("sub").join("b.bin"),
+            vec![0u8; 3000],
+        )
+        .unwrap();
 
         let summaries: Arc<StdMutex<Vec<ScanSummary>>> = Arc::new(StdMutex::new(Vec::new()));
         let sm = summaries.clone();
@@ -942,13 +1063,23 @@ mod tests {
         let st = Arc::new(SessionScanState::new());
         st.frame_interval_ms.store(0, Ordering::SeqCst);
         *st.excludes.lock().unwrap() = vec!["skip-me".into()];
-        run_scan(handle, "test".into(), st.clone(), root.to_string_lossy().into_owned());
+        run_scan(
+            handle,
+            "test".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+        );
 
         let s = summaries.lock().unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].files, 2, "只应统计未排除的文件");
         assert_eq!(s[0].total_size, 1500);
-        let tree = st.tree.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
+        let tree = st
+            .tree
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap();
         assert!(
             tree.arena.iter().all(|n| n.name != "skip-me"),
             "排除的目录不应进入树"
@@ -972,7 +1103,6 @@ mod tests {
     /// 多会话隔离：两个会话并行扫描互不串扰（事件携带 sessionId）。
     #[test]
     fn two_windows_scan_independently() {
-
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
 
@@ -1023,6 +1153,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root_a);
         let _ = std::fs::remove_dir_all(&root_b);
     }
+
+    struct CollectSink {
+        summary: StdMutex<Option<ScanSummary>>,
+    }
+
+    impl ScanSink for CollectSink {
+        fn wants_frames(&self) -> bool {
+            false
+        }
+        fn on_frame(&self, _frame: &ScanFramePayload) {}
+        fn on_progress(&self, _progress: &ScanProgress) {}
+        fn on_complete(&self, summary: &ScanSummary) {
+            *self.summary.lock().unwrap() = Some(summary.clone());
+        }
+        fn on_error(&self, message: &str) {
+            panic!("扫描失败：{message}");
+        }
+    }
+
+    /// 以 Walk 引擎同步跑一次扫描，返回摘要与树（不依赖 Tauri 事件）。
+    fn walk_collect(root: &Path, excludes: &[String]) -> (ScanSummary, Tree) {
+        let st = Arc::new(SessionScanState::new());
+        *st.engine.lock().unwrap() = crate::state::ScanEngine::Walk;
+        *st.excludes.lock().unwrap() = excludes.to_vec();
+        let sink = Arc::new(CollectSink {
+            summary: StdMutex::new(None),
+        });
+        let dyn_sink: Arc<dyn ScanSink> = sink.clone();
+        run_scan_with_sink(
+            "audit".into(),
+            st.clone(),
+            root.to_string_lossy().into_owned(),
+            dyn_sink,
+        );
+        let summary = sink
+            .summary
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("应收到完成事件");
+        let tree = st.tree.lock().unwrap().clone().expect("应发布树");
+        (summary, tree)
+    }
+
+    /// 回归（D6）：排除规则只匹配扫描根之下的条目——扫描根自身与祖先目录名不参与匹配。
+    #[test]
+    fn audit_excludes_do_not_match_scan_root_or_ancestors() {
+        let base = std::env::temp_dir().join("disk-sniffer-audit-d6");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("unique-parent").join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.bin"), vec![0u8; 10]).unwrap();
+
+        for rule in ["unique-parent", "proj"] {
+            let (summary, _tree) = walk_collect(&root, &[rule.to_string()]);
+            assert_eq!(summary.files, 1, "扫描根/祖先名 {rule} 不应排除条目");
+            assert_eq!(summary.total_size, 10);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 回归（D7）：卷/挂载点比较必须大小写不敏感（Windows 盘符大小写任意）。
+    #[cfg(windows)]
+    #[test]
+    fn audit_volume_root_comparison_is_case_insensitive() {
+        let cwd = std::env::current_dir().unwrap();
+        let comp = cwd.components().next().expect("应有盘符前缀");
+        let drive = comp.as_os_str().to_string_lossy().into_owned(); // 如 "D:"
+        let up = format!("{drive}\\");
+        let lo = up.to_lowercase();
+        assert!(is_volume_root(Path::new(&up)), "{up} 应为卷根");
+        assert!(is_volume_root(Path::new(&lo)), "小写 {lo} 也应识别为卷根");
+        assert!(
+            disk_free_for(Path::new(&lo)).is_some(),
+            "小写卷根应能取到可用空间"
+        );
+        assert!(
+            disk_used_for(Path::new(&up)).is_some(),
+            "大写卷根应能取到已用空间"
+        );
+        if Path::new("C:\\").exists() {
+            assert!(is_volume_root(Path::new("c:\\")), "小写 c:\\ 应为卷根");
+        }
+    }
 }
 
 fn scan_inner(
@@ -1042,7 +1256,11 @@ fn scan_inner(
     let root = PathBuf::from(root_path);
     // 排除规则在本轮扫描内固定（开始扫描前由命令写入会话状态）
     let excludes: Arc<Vec<String>> = Arc::new(
-        state.excludes.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        state
+            .excludes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
     );
 
     // 卷根优先尝试 MFT 秒扫（引擎为「自动」或「MFT」时）；任何失败都自动回退到下面的遍历
@@ -1124,35 +1342,42 @@ fn scan_inner(
     }
 
     // 预览根初始化为扫描根（前端导航时可通过 set_preview_root 切换）
-    *state
-        .preview_root
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = root_id;
+    *state.preview_root.lock().unwrap_or_else(|e| e.into_inner()) = root_id;
 
     // 所在卷已用空间快照：ETA 估算分母
     let used_bytes = disk_used_for(&root).unwrap_or(0);
 
     let mut last_emit = Instant::now();
     let mut last_dir = root_path.to_string();
-    let src = FrameSource { sink, session_id, state, used_bytes };
+    let src = FrameSource {
+        sink,
+        session_id,
+        state,
+        used_bytes,
+    };
 
     // 读目录时有个别条目读失败的父目录集合，出帧前补「不可访问」伪叶节点
     let failed_dirs: Arc<StdMutex<HashSet<PathBuf>>> = Arc::new(StdMutex::new(HashSet::new()));
     let fd = failed_dirs.clone();
     let ex = excludes.clone();
-    let walk = jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
-        // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
-        // 命中排除规则的条目不计数也不深入；读失败的条目丢弃并登记其父目录
-        children.retain(|e| match e {
-            Ok(de) => !de.file_type().is_symlink() && !is_excluded(&de.path(), &ex),
-            Err(_) => {
-                if let Ok(mut set) = fd.lock() {
-                    set.insert(path.to_path_buf());
+    let root_for_ex = root.clone();
+    let walk =
+        jwalk::WalkDir::new(&root).process_read_dir(move |_depth, path, _state, children| {
+            // junction / symlink 不深入，避免环形目录（Windows 旧版兼容 junction）导致死循环；
+            // 命中排除规则的条目不计数也不深入；读失败的条目丢弃并登记其父目录
+            children.retain(|e| match e {
+                Ok(de) => {
+                    !de.file_type().is_symlink()
+                        && !is_excluded_under(&de.path(), &root_for_ex, &ex)
                 }
-                false
-            }
+                Err(_) => {
+                    if let Ok(mut set) = fd.lock() {
+                        set.insert(path.to_path_buf());
+                    }
+                    false
+                }
+            });
         });
-    });
 
     // 先预列一级条目并立即出第一帧：扫描一开始就能看到全部一级目录
     let mut listed_files = prelist_root(

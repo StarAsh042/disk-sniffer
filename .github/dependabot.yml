@@ -1,0 +1,54 @@
+version: 2
+
+# Dependabot 一律开向 dev：dev 是集成分支，main 只在发版时由 dev 合并过去。
+# target-branch 只对版本更新生效；安全更新（security updates）始终开向默认分支 main，
+# 合并后记得把修复回流到 dev。
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    # typescript 大版本和 svelte-check 4.x 的 peer 范围（<7）冲突，先拦在 major 版本。
+    ignore:
+      - dependency-name: 'typescript'
+        update-types:
+          - 'version-update:semver-major'
+    groups:
+      # 前端工具链一起升，避免 Vite / Svelte / 插件互相等版本。
+      frontend-toolchain:
+        patterns:
+          - '@sveltejs/*'
+          - 'svelte*'
+          - 'vite*'
+          - 'vitest*'
+          - 'eslint*'
+          - 'prettier*'
+          - 'typescript*'
+          - '@testing-library/*'
+        # ignore 对分组内的依赖不生效，把 typescript 排除出分组单独评估。
+        exclude-patterns:
+          - 'typescript'
+
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      # Tauri 全家桶必须同版本，分开升会编译不过。
+      tauri:
+        patterns:
+          - 'tauri*'
+      rust-deps:
+        patterns:
+          - '*'
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3

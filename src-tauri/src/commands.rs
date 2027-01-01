@@ -13,7 +13,7 @@ use tauri::{AppHandle, State};
 use crate::layout;
 use crate::mcp;
 use crate::scan;
-use crate::state::{AppState, Kind, Tree, SessionScanState};
+use crate::state::{AppState, Kind, SessionScanState, Tree};
 
 /// 单次布局最多返回的矩形数量，保护前端渲染。
 const MAX_RECTS: usize = 10000;
@@ -75,10 +75,7 @@ pub async fn start_scan(
 }
 
 #[tauri::command]
-pub async fn cancel_scan(
-    session: String,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+pub async fn cancel_scan(session: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st_of(&state, &session);
     st.cancel.store(true, Ordering::SeqCst);
     // 等待扫描线程退出（取消通常即时；上限 3 秒），
@@ -136,6 +133,15 @@ pub async fn set_show_flags(
     Ok(())
 }
 
+/// 校验预览根节点 id 在当前树范围内（越界 id 会让布局取不到节点）。
+fn validate_preview_root(tree: &Tree, root_id: u32) -> Result<(), String> {
+    if (root_id as usize) < tree.arena.len() {
+        Ok(())
+    } else {
+        Err(format!("预览根节点不存在：{root_id}"))
+    }
+}
+
 /// 设置实时预览根节点（扫描中前端导航时调用，帧按该子树布局）。
 /// 同时请求立即补一帧：暂停期间没有周期帧，没有这一步，暂停后进入/返回上一级
 /// 只会改层级链接而画面不动。
@@ -146,6 +152,9 @@ pub async fn set_preview_root(
     root_id: u32,
 ) -> Result<(), String> {
     let st = st_of(&state, &session);
+    if let Some(tree) = st.tree.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        validate_preview_root(tree, root_id)?;
+    }
     *st.preview_root.lock().unwrap_or_else(|e| e.into_inner()) = root_id;
     request_frame(&st);
     Ok(())
@@ -212,7 +221,11 @@ pub async fn layout_tree(
 }
 
 #[tauri::command]
-pub async fn node_path(session: String, state: State<'_, Arc<AppState>>, id: u32) -> Result<String, String> {
+pub async fn node_path(
+    session: String,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<String, String> {
     let st = st_of(&state, &session);
     let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
@@ -222,7 +235,11 @@ pub async fn node_path(session: String, state: State<'_, Arc<AppState>>, id: u32
 }
 
 #[tauri::command]
-pub async fn reveal_node(session: String, state: State<'_, Arc<AppState>>, id: u32) -> Result<(), String> {
+pub async fn reveal_node(
+    session: String,
+    state: State<'_, Arc<AppState>>,
+    id: u32,
+) -> Result<(), String> {
     let st = st_of(&state, &session);
     let tree = current_tree(&st)?;
     if id as usize >= tree.arena.len() {
@@ -265,25 +282,35 @@ pub struct McpStatusView {
 const DSH_PROFILE: &str = "desktop";
 
 /// 查找 disk-sniffer-mcp 可执行文件：
-/// 环境变量 `DISK_SNIFFER_MCP` → 主程序同目录 → 开发目录（target/debug|release）。
+/// 环境变量 `DISK_SNIFFER_MCP` → 主程序同目录（安装包随附的 externalBin 或 cargo 输出目录）。
+/// 仅在调试构建中回退到当前目录下的 target/{debug,release}，发布版不依赖当前目录。
 fn mcp_server_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("DISK_SNIFFER_MCP").map(PathBuf::from) {
         if p.is_file() {
             return Some(p);
         }
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(PathBuf::from))
+    {
         let sibling = dir.join("disk-sniffer-mcp.exe");
         if sibling.is_file() {
             return Some(sibling);
         }
     }
-    let cwd = std::env::current_dir().ok()?;
-    for base in [cwd.clone(), cwd.join("src-tauri")] {
-        for profile in ["debug", "release"] {
-            let p = base.join("target").join(profile).join("disk-sniffer-mcp.exe");
-            if p.is_file() {
-                return Some(p);
+    #[cfg(debug_assertions)]
+    {
+        let cwd = std::env::current_dir().ok()?;
+        for base in [cwd.clone(), cwd.join("src-tauri")] {
+            for profile in ["debug", "release"] {
+                let p = base
+                    .join("target")
+                    .join(profile)
+                    .join("disk-sniffer-mcp.exe");
+                if p.is_file() {
+                    return Some(p);
+                }
             }
         }
     }
@@ -343,17 +370,26 @@ fn dsh_panel() -> Option<DshPanel> {
                     .iter()
                     .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")))
                 {
-                    return Some(DshPanel { path: p.clone(), on_path: true });
+                    return Some(DshPanel {
+                        path: p.clone(),
+                        on_path: true,
+                    });
                 }
                 if let Some(p) = lines.into_iter().next() {
-                    return Some(DshPanel { path: p, on_path: true });
+                    return Some(DshPanel {
+                        path: p,
+                        on_path: true,
+                    });
                 }
             }
         }
         if let Some(appdata) = std::env::var_os("APPDATA") {
             let p = PathBuf::from(appdata).join("npm").join("dsh-panel.cmd");
             if p.is_file() {
-                return Some(DshPanel { path: p, on_path: false });
+                return Some(DshPanel {
+                    path: p,
+                    on_path: false,
+                });
             }
         }
         None
@@ -368,7 +404,10 @@ fn dsh_panel() -> Option<DshPanel> {
         if s.is_empty() {
             None
         } else {
-            Some(DshPanel { path: PathBuf::from(s), on_path: true })
+            Some(DshPanel {
+                path: PathBuf::from(s),
+                on_path: true,
+            })
         }
     }
 }
@@ -466,7 +505,7 @@ fn run_dsh_panel(cmd: &str, panel_dir: Option<&Path>) -> Result<std::process::Ou
 #[tauri::command]
 pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> {
     let server = mcp_server_path().ok_or(
-        "找不到 disk-sniffer-mcp.exe，请先构建 MCP 程序（cargo build --bin disk-sniffer-mcp）",
+        "找不到 disk-sniffer-mcp.exe：它应随安装包与主程序放在同一目录（开发环境请先运行 npm run stage:mcp，或设置环境变量 DISK_SNIFFER_MCP）",
     )?;
     let panel = dsh_panel().ok_or(
         "未检测到 dsh-panel：请先启动一次 DSH 桌面端，或把它的 npm 全局 bin 目录加入 PATH",
@@ -495,7 +534,11 @@ pub async fn install_mcp_dsh(profile: Option<String>) -> Result<String, String> 
         text.push_str(&err);
     }
     if output.status.success() {
-        let mcp_msg = if text.is_empty() { "已写入 DSH 配置".to_string() } else { text };
+        let mcp_msg = if text.is_empty() {
+            "已写入 DSH 配置".to_string()
+        } else {
+            text
+        };
         // MCP 与 Skill 一起装：Skill 失败不掩盖 MCP 的成功，逐条报告
         let skill_msg = install_skill_to_dsh()
             .map(|p| format!("Skill 已安装：{p}"))
@@ -523,7 +566,8 @@ fn install_skill_to_dsh() -> Result<String, String> {
     let dir = home.join("skills").join("disk-sniffer");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 {} 失败：{e}", dir.display()))?;
     let path = dir.join("SKILL.md");
-    std::fs::write(&path, DISK_SNIFFER_SKILL).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    std::fs::write(&path, DISK_SNIFFER_SKILL)
+        .map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -564,7 +608,7 @@ pub async fn largest_files(
         .filter(|(_, n)| n.kind == Kind::File)
         .map(|(i, n)| (i as u32, n.size))
         .collect();
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|a| std::cmp::Reverse(a.1));
     files.truncate(limit);
     Ok(files
         .into_iter()
@@ -597,7 +641,10 @@ pub async fn node_ancestors(
     let mut cur = Some(id);
     while let Some(c) = cur {
         let n = &tree.arena[c as usize];
-        chain.push(NavEntry { id: c, name: n.name.clone() });
+        chain.push(NavEntry {
+            id: c,
+            name: n.name.clone(),
+        });
         cur = n.parent;
     }
     chain.reverse();
@@ -651,7 +698,9 @@ fn open_in_explorer(path: &str, is_dir: bool) {
         let _ = if is_dir {
             std::process::Command::new("open").arg(path).spawn()
         } else {
-            std::process::Command::new("open").args(["-R", path]).spawn()
+            std::process::Command::new("open")
+                .args(["-R", path])
+                .spawn()
         };
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -736,7 +785,73 @@ mod tests {
         let installed = std::fs::read_to_string(&path).unwrap();
         assert_eq!(installed, DISK_SNIFFER_SKILL);
         // Windows 检出可能是 CRLF：断言前统一行尾
-        assert!(installed.replace("\r\n", "\n").starts_with("---\nname: disk-sniffer"));
+        assert!(installed
+            .replace("\r\n", "\n")
+            .starts_with("---\nname: disk-sniffer"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 回归（D8）：set_preview_root 必须校验 root_id 在当前树范围内，越界 id 返回 Err 且不写入。
+    #[test]
+    fn audit_set_preview_root_rejects_out_of_bounds() {
+        use tauri::Manager;
+        let app = tauri::test::mock_app();
+        app.manage(Arc::new(AppState::new()));
+        let st = app
+            .state::<Arc<AppState>>()
+            .inner()
+            .session("audit-session");
+        *st.tree.lock().unwrap() = Some(Tree {
+            arena: Arc::new(vec![crate::state::Node {
+                name: "root".into(),
+                parent: None,
+                kind: Kind::Dir,
+                size: 0,
+                children: Vec::new(),
+                pending: false,
+            }]),
+            root: 0,
+            root_path: "C:\\audit".into(),
+        });
+
+        let ok = tauri::async_runtime::block_on(set_preview_root(
+            "audit-session".into(),
+            app.state::<Arc<AppState>>(),
+            0,
+        ));
+        assert!(ok.is_ok(), "合法 root_id 应被接受：{ok:?}");
+        assert_eq!(*st.preview_root.lock().unwrap(), 0);
+
+        let bad = tauri::async_runtime::block_on(set_preview_root(
+            "audit-session".into(),
+            app.state::<Arc<AppState>>(),
+            1,
+        ));
+        assert!(bad.is_err(), "越界 root_id 应返回 Err");
+        assert_eq!(
+            *st.preview_root.lock().unwrap(),
+            0,
+            "越界 root_id 不应写入预览根"
+        );
+    }
+
+    /// validate_preview_root 直接单测：0 合法，len 与 len+1 越界。
+    #[test]
+    fn validate_preview_root_checks_arena_bounds() {
+        let tree = Tree {
+            arena: Arc::new(vec![crate::state::Node {
+                name: "root".into(),
+                parent: None,
+                kind: Kind::Dir,
+                size: 0,
+                children: Vec::new(),
+                pending: false,
+            }]),
+            root: 0,
+            root_path: "C:\\audit".into(),
+        };
+        assert!(validate_preview_root(&tree, 0).is_ok());
+        assert!(validate_preview_root(&tree, 1).is_err());
+        assert!(validate_preview_root(&tree, u32::MAX).is_err());
     }
 }
